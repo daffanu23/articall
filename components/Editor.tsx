@@ -31,6 +31,8 @@ import BlogView from './BlogView';
 
 export type AppStage = 'chatbox' | 'editor' | 'template' | 'paket' | 'blog';
 
+const DEFAULT_MOBILE_API_BASE = 'https://articall-silk.vercel.app';
+
 const STAGE_PATH: Record<AppStage, string> = {
   chatbox: '/',
   editor: '/editor',
@@ -221,6 +223,9 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
     if (saved && saved.trim()) {
       setApiBaseUrl(saved.trim());
       setApiUrlDraft(saved.trim());
+    } else if (native && !(process.env.NEXT_PUBLIC_API_BASE_URL || '').trim()) {
+      setApiBaseUrl(DEFAULT_MOBILE_API_BASE);
+      setApiUrlDraft(DEFAULT_MOBILE_API_BASE);
     }
     if (native) {
       StatusBar.setStyle({ style: Style.Dark }).catch(() => {});
@@ -545,7 +550,8 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
         return;
       }
 
-      const cleanBase = (overrideApiBase ?? apiBaseUrl).trim().replace(/\/+$/, '');
+      const rawBase = (overrideApiBase ?? apiBaseUrl).trim().replace(/\/+$/, '');
+      const cleanBase = rawBase || (Capacitor.isNativePlatform() ? DEFAULT_MOBILE_API_BASE : '');
       if (Capacitor.isNativePlatform() && !cleanBase) {
         setNeedsApiUrl(true);
         setAiNeedsKey(true);
