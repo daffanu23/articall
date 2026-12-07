@@ -8,6 +8,7 @@ import {
   SINGLE_LAYOUT_ITEMS,
   SingleTemplateItem,
 } from '@/lib/templateCatalog';
+import { isBundlePro, isTemplatePro } from '@/lib/planLimits';
 import SlideThumb from './SlideThumb';
 
 type CategoryFilter = 'all' | 'bundle' | 'cover' | 'isi' | 'penutup';
@@ -21,14 +22,18 @@ export default function TemplateView({
   brand,
   rev,
   activePreset,
+  isPro,
   onUseForArticle,
   onEditDirectly,
+  onRequireUpgrade,
 }: {
   brand: Brand;
   rev: number;
   activePreset: ActiveTemplatePreset | null;
+  isPro: boolean;
   onUseForArticle: (preset: ActiveTemplatePreset) => void;
   onEditDirectly: (slides: Slide[], startIdx?: number) => void;
+  onRequireUpgrade: (reason: string) => void;
 }) {
   const [cat, setCat] = useState<CategoryFilter>('all');
   const [mood, setMood] = useState<MoodFilter>('all');
@@ -149,8 +154,10 @@ export default function TemplateView({
           <div className="bundle-grid">
             {filteredBundles.map(b => {
               const isSelected = activePreset?.id === b.preset.id;
+              const bundlePro = isBundlePro(b.id);
+              const locked = !isPro && bundlePro;
               return (
-                <article key={b.id} className={`tcard bundle-card${isSelected ? ' selected' : ''}`}>
+                <article key={b.id} className={`tcard bundle-card${isSelected ? ' selected' : ''}${locked ? ' pro-locked' : ''}`}>
                   <div className="bundle-fan" onClick={() => openBundlePreview(b)} role="button" tabIndex={0}
                     onKeyDown={e => { if (e.key === 'Enter') openBundlePreview(b); }}>
                     <div className="fan-main">
@@ -168,6 +175,11 @@ export default function TemplateView({
 
                   <div className="tcard-body">
                     <div className="tcard-tags">
+                      {bundlePro ? (
+                        <span className="pro-tag">{locked ? '👑 PRO' : '✦ PRO'}</span>
+                      ) : (
+                        <span className="t-badge save">GRATIS</span>
+                      )}
                       <span className="t-badge pri">{b.slides.length} Slide Utuh</span>
                       <span className="t-badge">{b.mode === 'dark' ? '🌙 Gelap' : '☀️ Terang'}</span>
                       <span className="t-badge">{b.fontLabel}</span>
@@ -178,9 +190,19 @@ export default function TemplateView({
                       <button type="button" className="btn ghost-pill" onClick={() => openBundlePreview(b)}>
                         👁 Preview Slide
                       </button>
-                      <button type="button" className="btn primary pill-cta" onClick={() => onUseForArticle(b.preset)}>
-                        Pakai Paket →
-                      </button>
+                      {locked ? (
+                        <button
+                          type="button"
+                          className="btn pro-lock-btn pill-cta"
+                          onClick={() => onRequireUpgrade(`Paket tema "${b.name}" tersedia khusus untuk pengguna Pro Unlimited.`)}
+                        >
+                          🔒 Khusus Pro
+                        </button>
+                      ) : (
+                        <button type="button" className="btn primary pill-cta" onClick={() => onUseForArticle(b.preset)}>
+                          Pakai Paket →
+                        </button>
+                      )}
                     </div>
                   </div>
                 </article>
@@ -203,22 +225,32 @@ export default function TemplateView({
           <div className="single-grid">
             {filteredSingles.map(it => {
               const demoSlide = displayMoodForSingle === 'light' ? it.lightSlide : it.darkSlide;
+              const tplPro = isTemplatePro(it.pageType, it.templateId);
+              const locked = !isPro && tplPro;
               return (
-                <article key={it.id} className="tcard single-card">
+                <article key={it.id} className={`tcard single-card${locked ? ' pro-locked' : ''}`}>
                   <div className="single-thumb" onClick={() => openSinglePreview(it)} role="button" tabIndex={0}
                     onKeyDown={e => { if (e.key === 'Enter') openSinglePreview(it); }}>
                     <SlideThumb slide={demoSlide} brand={brand} w={220} rev={rev} />
                     <span className={`type-pill tp-${it.pageType}`}>{badgeForType(it.pageType)}</span>
+                    {tplPro && (
+                      <span className="thumb-pro-pill">{locked ? '👑 PRO' : '✦ PRO'}</span>
+                    )}
                   </div>
                   <div className="tcard-body">
                     <div className="tcard-tags">
-                      <span className="t-badge">{it.hasPhoto ? '📷 Dengan Foto' : '📝 Fokus Teks'}</span>
+                      {tplPro ? (
+                        <span className="pro-tag">{locked ? '👑 PRO' : '✦ PRO'}</span>
+                      ) : (
+                        <span className="t-badge save">GRATIS</span>
+                      )}
+                      <span className="t-badge">{it.hasPhoto ? '📷 Foto' : '📝 Teks'}</span>
                     </div>
                     <h3>{it.name}</h3>
                     <p>{it.subtitle}</p>
                     <div className="tcard-actions">
                       <button type="button" className="btn ghost-pill" onClick={() => openSinglePreview(it)}>
-                        Preview &amp; Pilih
+                        {locked ? '👁 Preview (Pro)' : 'Preview & Pilih'}
                       </button>
                     </div>
                   </div>
@@ -341,52 +373,91 @@ export default function TemplateView({
                   )}
                 </div>
 
-                <div className="preview-cta-stack">
-                  <button
-                    type="button"
-                    className="btn primary big-choice"
-                    onClick={() => {
-                      const preset = preview.kind === 'bundle'
-                        ? preview.bundle.preset
-                        : preview.item.makePreset(singleMood);
-                      setPreview(null);
-                      onUseForArticle(preset);
-                    }}
-                  >
-                    <b>✨ Pakai untuk Artikel Baru</b>
-                    <small>Buka Komposer dengan gaya template ini terkunci untuk naskah Anda</small>
-                  </button>
+                {(() => {
+                  const previewLocked =
+                    !isPro &&
+                    (preview.kind === 'bundle'
+                      ? isBundlePro(preview.bundle.id)
+                      : isTemplatePro(preview.item.pageType, preview.item.templateId));
 
-                  <button
-                    type="button"
-                    className="btn ghost-choice"
-                    onClick={() => {
-                      if (preview.kind === 'bundle') {
-                        const cloned = preview.bundle.slides.map(sl => ({
-                          ...sl,
-                          id: `${sl.id}_c_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                          custom: { ...sl.custom },
-                          credits: sl.credits.map(c => ({ ...c })),
-                          byType: {
-                            cover: { ...sl.byType.cover },
-                            isi: { ...sl.byType.isi },
-                            penutup: { ...sl.byType.penutup },
-                          },
-                        }));
-                        setPreview(null);
-                        onEditDirectly(cloned, 0);
-                      } else {
-                        const slides = preview.item.makeEditorSlides(singleMood);
-                        const startIdx = startIdxForType(preview.item.pageType);
-                        setPreview(null);
-                        onEditDirectly(slides, startIdx);
-                      }
-                    }}
-                  >
-                    <b>✏️ Edit Langsung di Editor</b>
-                    <small>Langsung kustomisasi teks, foto, &amp; warna dari contoh template ini</small>
-                  </button>
-                </div>
+                  const previewLabel =
+                    preview.kind === 'bundle'
+                      ? `Paket tema "${preview.bundle.name}"`
+                      : `Layout "${preview.item.name}"`;
+
+                  if (previewLocked) {
+                    return (
+                      <div className="preview-cta-stack">
+                        <div className="pro-lock-callout">
+                          <b>🔒 Khusus Paket Pro Unlimited</b>
+                          <p>
+                            {previewLabel} bisa Anda tinjau sekarang, namun penggunaannya (terapkan ke artikel &amp; edit di Editor) hanya terbuka untuk akun <b>Pro Unlimited</b>.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn primary big-choice"
+                          onClick={() => {
+                            setPreview(null);
+                            onRequireUpgrade(`${previewLabel} tersedia khusus untuk pengguna Pro Unlimited.`);
+                          }}
+                        >
+                          <b>👑 Upgrade ke Pro Unlimited</b>
+                          <small>Buka semua 6 Paket Tema, 15 Layout, &amp; Generasi Tanpa Batas</small>
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="preview-cta-stack">
+                      <button
+                        type="button"
+                        className="btn primary big-choice"
+                        onClick={() => {
+                          const preset = preview.kind === 'bundle'
+                            ? preview.bundle.preset
+                            : preview.item.makePreset(singleMood);
+                          setPreview(null);
+                          onUseForArticle(preset);
+                        }}
+                      >
+                        <b>✨ Pakai untuk Artikel Baru</b>
+                        <small>Buka Komposer dengan gaya template ini terkunci untuk naskah Anda</small>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="btn ghost-choice"
+                        onClick={() => {
+                          if (preview.kind === 'bundle') {
+                            const cloned = preview.bundle.slides.map(sl => ({
+                              ...sl,
+                              id: `${sl.id}_c_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                              custom: { ...sl.custom },
+                              credits: sl.credits.map(c => ({ ...c })),
+                              byType: {
+                                cover: { ...sl.byType.cover },
+                                isi: { ...sl.byType.isi },
+                                penutup: { ...sl.byType.penutup },
+                              },
+                            }));
+                            setPreview(null);
+                            onEditDirectly(cloned, 0);
+                          } else {
+                            const slides = preview.item.makeEditorSlides(singleMood);
+                            const startIdx = startIdxForType(preview.item.pageType);
+                            setPreview(null);
+                            onEditDirectly(slides, startIdx);
+                          }
+                        }}
+                      >
+                        <b>✏️ Edit Langsung di Editor</b>
+                        <small>Langsung kustomisasi teks, foto, &amp; warna dari contoh template ini</small>
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </div>

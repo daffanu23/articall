@@ -1,5 +1,6 @@
 'use client';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import type { User } from '@supabase/supabase-js';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
 import { StatusBar, Style } from '@capacitor/status-bar';
@@ -24,12 +25,23 @@ import {
   planToSlides,
 } from '@/lib/autoLayout';
 import { ActiveTemplatePreset, applyPresetToSlides } from '@/lib/templateCatalog';
+import {
+  FREE_MAX_GENERATIONS,
+  enforceFreePlanSlides,
+  isProUser,
+  isTemplatePro,
+} from '@/lib/planLimits';
+import { getSupabaseClient } from '@/lib/supabase/client';
+import { UserProfile, SavedProject, deleteProject, fetchMyGenerationCount, fetchMyProfile, fetchMyProjects, logGenerationDb, saveProject } from '@/lib/db';
+import { formatIndonesianDate } from '@/lib/blogStore';
 import SlideThumb from './SlideThumb';
 import TemplateView from './TemplateView';
 import PaketView from './PaketView';
 import BlogView from './BlogView';
+import AuthModal from './AuthModal';
+import AccountView from './AccountView';
 
-export type AppStage = 'chatbox' | 'editor' | 'template' | 'paket' | 'blog';
+export type AppStage = 'chatbox' | 'editor' | 'template' | 'paket' | 'blog' | 'akun';
 
 const DEFAULT_MOBILE_API_BASE = 'https://articall-silk.vercel.app';
 
@@ -39,6 +51,7 @@ const STAGE_PATH: Record<AppStage, string> = {
   template: '/template',
   paket: '/paket',
   blog: '/blog',
+  akun: '/akun',
 };
 
 function pathToStage(pathname: string): AppStage {
@@ -46,6 +59,7 @@ function pathToStage(pathname: string): AppStage {
   if (pathname.startsWith('/paket')) return 'paket';
   if (pathname.startsWith('/blog')) return 'blog';
   if (pathname.startsWith('/editor')) return 'editor';
+  if (pathname.startsWith('/akun')) return 'akun';
   return 'chatbox';
 }
 
@@ -199,6 +213,25 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
     slideTotal: number;
   } | null>(null);
 
+  // State Auth, Profil/Role, & Simpan Proyek Supabase
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authReason, setAuthReason] = useState<string | undefined>(undefined);
+  const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
+  const [currentProjectTitle, setCurrentProjectTitle] = useState('');
+  const [savedProjects, setSavedProjects] = useState<SavedProject[]>([]);
+  const [showProjectsModal, setShowProjectsModal] = useState(false);
+  const [showSaveModal, setShowSaveModal] = useState(false);
+  const [saveTitleDraft, setSaveTitleDraft] = useState('');
+  const [savingProject, setSavingProject] = useState(false);
+  const [usedGenerations, setUsedGenerations] = useState(0);
+  const [upgradeReason, setUpgradeReason] = useState<string | null>(null);
+
+  const isPro = isProUser(profile);
+  const remainingGens = Math.max(0, FREE_MAX_GENERATIONS - usedGenerations);
+
   const goStage = useCallback((next: AppStage) => {
     setStage(next);
     if (typeof window !== 'undefined') {
@@ -236,7 +269,15 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     const listenerPromise = CapApp.addListener('backButton', () => {
-      if (showLogModal) {
+      if (upgradeReason) {
+        setUpgradeReason(null);
+      } else if (showAuthModal) {
+        setShowAuthModal(false);
+      } else if (showSaveModal) {
+        setShowSaveModal(false);
+      } else if (showProjectsModal) {
+        setShowProjectsModal(false);
+      } else if (showLogModal) {
         setShowLogModal(false);
       } else if (stage !== 'chatbox') {
         goStage('chatbox');
@@ -247,13 +288,67 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
     return () => {
       listenerPromise.then(handle => handle.remove()).catch(() => {});
     };
-  }, [stage, showLogModal, goStage]);
+  }, [stage, showLogModal, showAuthModal, showSaveModal, showProjectsModal, upgradeReason, goStage]);
+
+  // Sinkronisasi sesi Supabase Auth, profil user, & kuota generasi
+  useEffect(() => {
+    const sb = getSupabaseClient();
+    if (!sb) {
+      setAuthLoading(false);
+      return;
+    }
+
+    let mounted = true;
+    const syncUser = async (user: User | null) => {
+      if (!mounted) return;
+      setAuthUser(user);
+      if (!user) {
+        setProfile(null);
+        setUsedGenerations(0);
+        setSavedProjects([]);
+        setAuthLoading(false);
+        return;
+      }
+      try {
+        const [p, genCount, projs] = await Promise.all([
+          fetchMyProfile(user.id),
+          fetchMyGenerationCount(user.id),
+          fetchMyProjects(user.id),
+        ]);
+        if (!mounted) return;
+        setProfile(p);
+        setUsedGenerations(genCount);
+        setSavedProjects(projs);
+        if (p?.ig_handle && p.ig_handle !== '@akunmedia') {
+          setIgHandle(prev => (prev === '@akunmedia' ? p.ig_handle : prev));
+        }
+      } catch {
+        // Abaikan error sementara saat mengambil profil
+      } finally {
+        if (mounted) setAuthLoading(false);
+      }
+    };
+
+    sb.auth.getSession().then(({ data }) => {
+      syncUser(data.session?.user ?? null);
+    });
+
+    const { data: sub } = sb.auth.onAuthStateChange((_event, session) => {
+      syncUser(session?.user ?? null);
+    });
+
+    return () => {
+      mounted = false;
+      sub.subscription.unsubscribe();
+    };
+  }, []);
 
   const cvRef = useRef<HTMLCanvasElement>(null);
   const logBoxRef = useRef<HTMLDivElement>(null);
   const fontFileRef = useRef<HTMLInputElement>(null);
   const rafRef = useRef<number | null>(null);
   const pendingColorRef = useRef<{ idx: number; patch: Partial<CustomPaletteColors> } | null>(null);
+  const genAbortRef = useRef<AbortController | null>(null);
 
   const s = slides[cur];
   const tpl = getTemplate(s.type, s.template);
@@ -333,7 +428,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
   // Panah kiri/kanan = pindah halaman (kecuali sedang mengetik atau di chatbox/modal)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (stage !== 'editor' || showLogModal) return;
+      if (stage !== 'editor' || showLogModal || showAuthModal || showSaveModal || showProjectsModal || Boolean(upgradeReason)) return;
       const t = e.target as HTMLElement;
       if (/INPUT|TEXTAREA|SELECT/.test(t.tagName)) return;
       if (e.key === 'ArrowLeft') setCur(c => Math.max(0, c - 1));
@@ -341,7 +436,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [slides.length, stage, showLogModal]);
+  }, [slides.length, stage, showLogModal, showAuthModal, showSaveModal, showProjectsModal, upgradeReason]);
 
   // Stopwatch waktu berjalan saat proses AI berlangsung
   useEffect(() => {
@@ -471,6 +566,16 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
       setAiError('Tempelkan atau ketik artikel terlebih dahulu.');
       return;
     }
+    if (!authUser) {
+      openAuthModal('Masuk atau daftar akun gratis terlebih dahulu untuk menggunakan kuota 3 generasi per akun.');
+      return;
+    }
+    if (!isPro && usedGenerations >= FREE_MAX_GENERATIONS) {
+      setUpgradeReason(
+        `Kuota ${FREE_MAX_GENERATIONS} generasi gratis untuk akun Anda telah habis (${usedGenerations}/${FREE_MAX_GENERATIONS} terpakai). Upgrade ke Pro Unlimited untuk membuat carousel tanpa batas!`,
+      );
+      return;
+    }
     setAiError('');
     setAiNeedsKey(false);
     setNeedsApiUrl(false);
@@ -481,6 +586,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
     setProgPreview(null);
     setProgLogs([{ time: '+0.00d', text: `Memulai pipeline (${aiMode === 'verbatim' ? 'Mode 1 · Verbatim' : useFallback ? 'Simulasi Lokal' : 'Mode 2 · Gemini AI'})…` }]);
     setAiBusy(true);
+    const genStartedAt = Date.now();
 
     try {
       const penutupHandle = igHandle.trim() || slides.find(x => x.type === 'penutup')?.handle || '@akunmedia';
@@ -529,8 +635,13 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
 
         const durationMs = Math.max(120, Date.now() - t0);
         const durationSec = (durationMs / 1000).toFixed(2);
-        const nextSlides = applyPresetToSlides(planToSlides(plan, s), activePreset);
+        const rawSlides = applyPresetToSlides(planToSlides(plan, s), activePreset);
+        const nextSlides = isPro ? rawSlides : enforceFreePlanSlides(rawSlides);
         const engineLabel = aiMode === 'verbatim' ? 'verbatim-offline' : 'local-offline';
+
+        if (nextSlides.length < 2 || !nextSlides[0]?.title?.trim()) {
+          throw new Error('Hasil layout tidak valid.');
+        }
 
         setProgStep('done');
         setProgPercent(100);
@@ -541,9 +652,24 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
         ]);
         setLastRunSummary({ modelUsed: engineLabel, durationSec, slideTotal: nextSlides.length });
         setElapsedSec(durationMs / 1000);
+        await logGenerationDb({
+          userId: authUser.id,
+          mode: aiMode === 'verbatim' ? 'verbatim' : 'fallback',
+          modelUsed: engineLabel,
+          slideCount: nextSlides.length,
+          durationMs,
+          status: 'success',
+        });
+        try {
+          setUsedGenerations(await fetchMyGenerationCount(authUser.id));
+        } catch {
+          setUsedGenerations(n => n + 1);
+        }
 
         await new Promise(r => setTimeout(r, 380));
         setSlides(nextSlides);
+        setCurrentProjectId(null);
+        setCurrentProjectTitle(plan.cover.title.replace(/\n/g, ' ').slice(0, 60));
         setCur(0);
         goStage('editor');
         say(`${nextSlides.length} halaman selesai di-layout offline (${durationSec}d)`);
@@ -561,9 +687,12 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
       }
 
       const endpoint = cleanBase ? `${cleanBase}/api/generate` : '/api/generate';
+      const fetchAc = new AbortController();
+      genAbortRef.current = fetchAc;
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: fetchAc.signal,
         body: JSON.stringify({
           prompt: articleText,
           article: articleText,
@@ -627,7 +756,11 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
         throw new Error('Aliran respons selesai tanpa data hasil layout.');
       }
 
-      const nextSlides = applyPresetToSlides(planToSlides(finalResult.plan, s), activePreset);
+      const rawSlides = applyPresetToSlides(planToSlides(finalResult.plan, s), activePreset);
+      const nextSlides = isPro ? rawSlides : enforceFreePlanSlides(rawSlides);
+      if (nextSlides.length < 2 || !finalResult.plan.cover.title.trim()) {
+        throw new Error('Hasil layout AI tidak lengkap.');
+      }
       const durationSec = (finalResult.durationMs / 1000).toFixed(2);
       setLastRunSummary({
         modelUsed: finalResult.modelUsed || finalResult.source,
@@ -635,11 +768,26 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
         slideTotal: nextSlides.length,
       });
       setElapsedSec(finalResult.durationMs / 1000);
+      await logGenerationDb({
+        userId: authUser.id,
+        mode: finalResult.source === 'gemini' ? 'ai' : finalResult.source,
+        modelUsed: finalResult.modelUsed || finalResult.source,
+        slideCount: nextSlides.length,
+        durationMs: finalResult.durationMs,
+        status: 'success',
+      });
+      try {
+        setUsedGenerations(await fetchMyGenerationCount(authUser.id));
+      } catch {
+        setUsedGenerations(n => n + 1);
+      }
 
       // Jeda singkat di 100% agar user/audiens melihat status tuntas sebelum pindah ke editor
       await new Promise(r => setTimeout(r, 450));
 
       setSlides(nextSlides);
+      setCurrentProjectId(null);
+      setCurrentProjectTitle(finalResult.plan.cover.title.replace(/\n/g, ' ').slice(0, 60));
       setCur(0);
       goStage('editor');
       say(
@@ -648,11 +796,118 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
           : `${nextSlides.length} halaman selesai di-layout dalam ${durationSec}d`,
       );
     } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'Terjadi kesalahan saat memproses artikel.');
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      if (isAbort) {
+        setProgMsg('Proses dibatalkan.');
+        setAiError('Proses AI dibatalkan. Anda dapat mencoba lagi atau langsung memakai Simulasi Lokal.');
+      } else {
+        setAiError(err instanceof Error ? err.message : 'Terjadi kesalahan saat memproses artikel.');
+      }
+      if (aiMode === 'ai' && !useFallback) {
+        setAiNeedsKey(true);
+      }
+      if (authUser) {
+        await logGenerationDb({
+          userId: authUser.id,
+          mode: aiMode === 'verbatim' ? 'verbatim' : useFallback ? 'fallback' : 'ai',
+          modelUsed: isAbort ? 'cancelled-by-user' : 'failed',
+          slideCount: 0,
+          durationMs: Date.now() - genStartedAt,
+          status: isAbort ? 'cancelled' : 'failed',
+        });
+        try {
+          setUsedGenerations(await fetchMyGenerationCount(authUser.id));
+        } catch {
+          // Biarkan hitungan kuota sebelumnya tetap utuh
+        }
+      }
     } finally {
+      genAbortRef.current = null;
       setAiBusy(false);
     }
   };
+
+  const openAuthModal = (reason?: string) => {
+    setAuthReason(reason);
+    setShowAuthModal(true);
+  };
+
+  const handleSignOut = async () => {
+    const sb = getSupabaseClient();
+    if (sb) await sb.auth.signOut();
+    setAuthUser(null);
+    setProfile(null);
+    say('Anda telah keluar dari akun');
+  };
+
+  const handleOpenSaveModal = () => {
+    if (!authUser) {
+      openAuthModal('Masuk terlebih dahulu untuk menyimpan proyek carousel ke cloud Supabase');
+      return;
+    }
+    const coverHeadline = slides[0]?.title?.replace(/\n/g, ' ').trim() || '';
+    setSaveTitleDraft(currentProjectTitle || coverHeadline.slice(0, 60) || 'Carousel Berita Baru');
+    setShowSaveModal(true);
+  };
+
+  const handleConfirmSaveProject = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!authUser) return;
+    setSavingProject(true);
+    try {
+      const saved = await saveProject({
+        id: currentProjectId,
+        userId: authUser.id,
+        title: saveTitleDraft,
+        articleText,
+        igHandle,
+        slides,
+      });
+      setCurrentProjectId(saved.id);
+      setCurrentProjectTitle(saved.title);
+      setSavedProjects(prev => [saved, ...prev.filter(p => p.id !== saved.id)]);
+      setShowSaveModal(false);
+      say(`Proyek "${saved.title}" tersimpan di Supabase!`);
+    } catch (err) {
+      say(err instanceof Error ? err.message : 'Gagal menyimpan proyek.');
+    } finally {
+      setSavingProject(false);
+    }
+  };
+
+  const openSavedProject = (proj: SavedProject) => {
+    setSlides(proj.slides);
+    setArticleText(proj.article_text);
+    if (proj.ig_handle) setIgHandle(proj.ig_handle);
+    setCurrentProjectId(proj.id);
+    setCurrentProjectTitle(proj.title);
+    setCur(0);
+    setShowProjectsModal(false);
+    goStage('editor');
+    say(`Proyek "${proj.title}" dibuka`);
+  };
+
+  const handleDeleteSavedProject = async (proj: SavedProject) => {
+    if (!confirm(`Hapus proyek "${proj.title}" secara permanen?`)) return;
+    try {
+      await deleteProject(proj.id);
+      setSavedProjects(prev => prev.filter(p => p.id !== proj.id));
+      if (currentProjectId === proj.id) {
+        setCurrentProjectId(null);
+        setCurrentProjectTitle('');
+      }
+      say(`Proyek "${proj.title}" dihapus`);
+    } catch (err) {
+      say(err instanceof Error ? err.message : 'Gagal menghapus proyek.');
+    }
+  };
+
+  const displayName = profile?.full_name || authUser?.email?.split('@')[0] || 'Akun';
+  const avatarInitials = displayName
+    .split(/\s+/)
+    .slice(0, 2)
+    .map(w => w[0]?.toUpperCase() || '')
+    .join('');
 
   return (
     <>
@@ -698,9 +953,21 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
 
         <div className="nav-right">
           {stage === 'chatbox' ? (
-            <button type="button" className="btn ghost-pill" onClick={() => goStage('editor')}>
-              Editor Manual →
-            </button>
+            <>
+              {authUser && (
+                <button
+                  type="button"
+                  className="btn ghost-pill"
+                  onClick={() => setShowProjectsModal(true)}
+                  title="Lihat semua proyek tersimpan"
+                >
+                  📂 Proyek{savedProjects.length > 0 ? ` (${savedProjects.length})` : ''}
+                </button>
+              )}
+              <button type="button" className="btn ghost-pill" onClick={() => goStage('editor')}>
+                Editor Manual →
+              </button>
+            </>
           ) : stage === 'editor' ? (
             <>
               {progLogs.length > 0 && (
@@ -713,6 +980,19 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                   🖥 Log Sistem{lastRunSummary ? ` · ${lastRunSummary.durationSec}d` : ''}
                 </button>
               )}
+              {authUser && (
+                <button
+                  type="button"
+                  className="btn ghost-pill"
+                  onClick={() => setShowProjectsModal(true)}
+                  title="Lihat semua proyek tersimpan"
+                >
+                  📂 Proyek{savedProjects.length > 0 ? ` (${savedProjects.length})` : ''}
+                </button>
+              )}
+              <button type="button" className="btn ghost-pill" onClick={handleOpenSaveModal} title="Simpan proyek ke akun Supabase">
+                💾 {currentProjectId ? 'Perbarui' : 'Simpan'}
+              </button>
               <button type="button" className="btn ghost-pill" onClick={() => goStage('chatbox')}>
                 ← Artikel Baru
               </button>
@@ -737,9 +1017,17 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                 type="button"
                 className="btn primary pill-cta"
                 disabled={busy}
-                onClick={() => run(() => downloadAll(slides, brand, fmt), 'Semua halaman terunduh (ZIP)')}
+                onClick={() => {
+                  if (!isPro) {
+                    setUpgradeReason(
+                      'Unduh serentak semua slide dalam format ZIP tersedia khusus untuk pengguna Pro Unlimited. Akun Gratis dapat mengunduh per slide lewat tombol "Halaman Ini".',
+                    );
+                    return;
+                  }
+                  run(() => downloadAll(slides, brand, fmt), 'Semua halaman terunduh (ZIP)');
+                }}
               >
-                {busy ? 'Memproses…' : 'Download Semua'}
+                {busy ? 'Memproses…' : isPro ? 'Download Semua' : '🔒 Download Semua'}
               </button>
             </>
           ) : (
@@ -747,10 +1035,29 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
               <button type="button" className="btn ghost-pill" onClick={() => goStage('chatbox')}>
                 ← Komposer Artikel
               </button>
-              <button type="button" className="btn primary pill-cta" onClick={() => goStage('editor')}>
-                Buka Editor →
-              </button>
+              {stage !== 'akun' && (
+                <button type="button" className="btn primary pill-cta" onClick={() => goStage('editor')}>
+                  Buka Editor →
+                </button>
+              )}
             </>
+          )}
+
+          {authUser ? (
+            <button
+              type="button"
+              className={`auth-chip${stage === 'akun' ? ' on' : ''}`}
+              onClick={() => goStage('akun')}
+              title="Buka Profil, Proyek Tersimpan, & Role"
+            >
+              <i style={{ background: profile?.avatar_color || '#1877df' }}>{avatarInitials}</i>
+              <span>{displayName}</span>
+              {profile?.role === 'admin' && <em>ADMIN</em>}
+            </button>
+          ) : (
+            <button type="button" className="btn ghost-pill" onClick={() => openAuthModal()}>
+              Masuk
+            </button>
           )}
         </div>
       </header>
@@ -764,6 +1071,36 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
 
             {/* Kartu 1: Komposer Artikel Utama */}
             <div className="composer-card">
+              <div className={`quota-bar${!authUser ? ' guest' : isPro ? ' pro' : remainingGens === 0 ? ' empty' : ''}`}>
+                {!authUser ? (
+                  <>
+                    <span>🔒 Masuk / daftar gratis untuk mengklaim <b>{FREE_MAX_GENERATIONS} kuota generasi</b></span>
+                    <button type="button" className="quota-btn" onClick={() => openAuthModal()}>Masuk</button>
+                  </>
+                ) : isPro ? (
+                  <>
+                    <span>✦ <b>Pro Unlimited</b> · Generasi tanpa batas &amp; seluruh 15 template terbuka</span>
+                    <span className="quota-pill-badge">UNLIMITED</span>
+                  </>
+                ) : (
+                  <>
+                    <span>
+                      ⚡ Kuota Gratis: Tersisa <b>{remainingGens}</b> dari {FREE_MAX_GENERATIONS} generasi
+                    </span>
+                    <div className="quota-right">
+                      <span className="quota-meter">
+                        <i style={{ width: `${Math.min(100, (usedGenerations / FREE_MAX_GENERATIONS) * 100)}%` }} />
+                      </span>
+                      {remainingGens === 0 && (
+                        <button type="button" className="quota-btn pro" onClick={() => goStage('paket')}>
+                          Upgrade Pro →
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+
               {activePreset && (
                 <div className="preset-active-bar">
                   <span>🎨 Preset Aktif: <b>{activePreset.name}</b></span>
@@ -907,6 +1244,16 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                   <div className="prog-meta">
                     <span className="prog-time">{elapsedSec.toFixed(1)} dtk</span>
                     <span className="prog-pct">{progPercent}%</span>
+                    {aiBusy && (
+                      <button
+                        type="button"
+                        className="btn small danger"
+                        style={{ marginTop: 0 }}
+                        onClick={() => genAbortRef.current?.abort()}
+                      >
+                        Batalkan
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -970,6 +1317,11 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
             {aiError && (
               <div className="warn hero-alert">
                 <p style={{ margin: 0 }}>⚠ {aiError}</p>
+                {!isPro && authUser && (
+                  <p style={{ margin: '6px 0 0', fontSize: 12, color: '#a7f3d0' }}>
+                    ✓ Kuota gratis Anda tetap utuh (tidak berkurang karena proses gagal/dibatalkan).
+                  </p>
+                )}
                 {(needsApiUrl || (isNative && aiMode === 'ai')) && (
                   <div className="api-url-box">
                     <span className="field-label">URL Backend Vercel (untuk Mode 2 Gemini AI)</span>
@@ -1008,6 +1360,37 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                 )}
               </div>
             )}
+
+            {authUser && savedProjects.length > 0 && (
+              <div className="saved-strip-card">
+                <div className="saved-strip-head">
+                  <div>
+                    <strong>📂 Proyek Tersimpan</strong>
+                    <span>{savedProjects.length} proyek siap dibuka kembali</span>
+                  </div>
+                  <button type="button" className="btn ghost-pill" onClick={() => goStage('akun')}>
+                    Kelola Semua →
+                  </button>
+                </div>
+                <div className="saved-mini-grid">
+                  {savedProjects.slice(0, 6).map(proj => (
+                    <button
+                      key={proj.id}
+                      type="button"
+                      className="saved-mini-item"
+                      onClick={() => openSavedProject(proj)}
+                      title={`Buka "${proj.title}"`}
+                    >
+                      <div className="proj-thumb-box">
+                        {proj.slides[0] && <SlideThumb slide={proj.slides[0]} brand={brand} w={72} rev={rev} />}
+                      </div>
+                      <span className="saved-mini-title">{proj.title}</span>
+                      <small>{proj.slide_count} slide</small>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </section>
         </main>
       ) : stage === 'template' ? (
@@ -1015,6 +1398,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
           brand={brand}
           rev={rev}
           activePreset={activePreset}
+          isPro={isPro}
           onUseForArticle={preset => {
             setActivePreset(preset);
             goStage('chatbox');
@@ -1026,11 +1410,30 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
             goStage('editor');
             say('Template dimuat ke Editor');
           }}
+          onRequireUpgrade={reason => setUpgradeReason(reason)}
         />
       ) : stage === 'paket' ? (
-        <PaketView onStartFree={() => goStage('chatbox')} />
+        <PaketView profile={profile} onStartFree={() => goStage('chatbox')} />
       ) : stage === 'blog' ? (
-        <BlogView onToast={say} />
+        <BlogView profile={profile} onOpenAuth={() => openAuthModal('Masuk sebagai Admin untuk menulis update Blog')} onToast={say} />
+      ) : stage === 'akun' ? (
+        <AccountView
+          profile={profile}
+          authLoading={authLoading}
+          usedGenerations={usedGenerations}
+          brand={brand}
+          rev={rev}
+          onQuotaReset={() => setUsedGenerations(0)}
+          onOpenAuth={() => openAuthModal()}
+          onSignOut={handleSignOut}
+          onProfileUpdated={next => {
+            setProfile(next);
+            if (next.ig_handle) setIgHandle(next.ig_handle);
+          }}
+          onOpenProject={openSavedProject}
+          onProjectsChange={setSavedProjects}
+          onToast={say}
+        />
       ) : (
         <main className="app">
           {/* ===== Kolom Kiri: Preview Mengambang + Tombol Aksi + Filmstrip ===== */}
@@ -1142,12 +1545,27 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                 <section>
                   <h2>Pilih template</h2>
                   <div className="tpl">
-                    {TEMPLATES[s.type].map(t => (
-                      <button key={`${s.type}-${t.id}`} type="button" className={s.template === t.id ? 'on' : ''} onClick={() => patch({ template: t.id })}>
-                        <SlideThumb slide={s} template={t.id} brand={brand} w={120} rev={rev} />
-                        <span>{t.label}</span>
-                      </button>
-                    ))}
+                    {TEMPLATES[s.type].map(t => {
+                      const locked = !isPro && isTemplatePro(s.type, t.id);
+                      return (
+                        <button
+                          key={`${s.type}-${t.id}`}
+                          type="button"
+                          className={`${s.template === t.id ? 'on' : ''}${locked ? ' locked' : ''}`}
+                          onClick={() => {
+                            if (locked) {
+                              setUpgradeReason(`Layout "${t.label}" tersedia khusus untuk pengguna Pro Unlimited.`);
+                              return;
+                            }
+                            patch({ template: t.id });
+                          }}
+                        >
+                          <SlideThumb slide={s} template={t.id} brand={brand} w={120} rev={rev} />
+                          <span>{t.label}</span>
+                          {locked && <em className="tpl-pro-tag">🔒 PRO</em>}
+                        </button>
+                      );
+                    })}
                   </div>
                 </section>
                 <button type="button" className="next" onClick={() => setTab('isi')}>Lanjut: isi konten →</button>
@@ -1391,6 +1809,187 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
             </div>
             <div className="modal-foot">
               <button type="button" className="btn primary" onClick={() => setShowLogModal(false)}>Tutup</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showSaveModal && (
+        <div className="modal-bg" onClick={() => setShowSaveModal(false)}>
+          <form className="modal save-modal" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()} onSubmit={handleConfirmSaveProject}>
+            <div className="modal-head">
+              <div>
+                <h3>💾 {currentProjectId ? 'Perbarui Proyek di Cloud' : 'Simpan Proyek ke Supabase'}</h3>
+                <p>Simpan susunan {slides.length} slide &amp; teks artikel agar bisa dibuka lagi kapan saja</p>
+              </div>
+              <button type="button" className="close" onClick={() => setShowSaveModal(false)} aria-label="Tutup">×</button>
+            </div>
+            <div className="modal-body">
+              <label className="f" style={{ marginBottom: 0 }}>
+                <span className="field-label">Nama Proyek Carousel</span>
+                <input
+                  type="text"
+                  autoFocus
+                  required
+                  value={saveTitleDraft}
+                  placeholder="Mis. Liputan Festival Kampus 2026"
+                  onChange={e => setSaveTitleDraft(e.target.value)}
+                />
+              </label>
+              <p className="muted" style={{ marginTop: 8, marginBottom: 0 }}>
+                Catatan: teks, layout, warna, dan font disimpan ke cloud; foto unggahan lokal tetap disiapkan ulang di perangkat saat ekspor.
+              </p>
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn ghost-pill" onClick={() => setShowSaveModal(false)}>Batal</button>
+              {currentProjectId && (
+                <button
+                  type="button"
+                  className="btn ghost-pill"
+                  disabled={savingProject}
+                  onClick={async () => {
+                    if (!authUser) return;
+                    setSavingProject(true);
+                    try {
+                      const copy = await saveProject({
+                        userId: authUser.id,
+                        title: saveTitleDraft || `${currentProjectTitle} (Baru)`,
+                        articleText,
+                        igHandle,
+                        slides,
+                      });
+                      setCurrentProjectId(copy.id);
+                      setCurrentProjectTitle(copy.title);
+                      setSavedProjects(prev => [copy, ...prev.filter(p => p.id !== copy.id)]);
+                      setShowSaveModal(false);
+                      say(`Disimpan sebagai proyek baru "${copy.title}"`);
+                    } catch (err) {
+                      say(err instanceof Error ? err.message : 'Gagal menyimpan proyek.');
+                    } finally {
+                      setSavingProject(false);
+                    }
+                  }}
+                >
+                  Simpan Sebagai Baru
+                </button>
+              )}
+              <button type="submit" className="btn primary pill-cta" disabled={savingProject}>
+                {savingProject ? 'Menyimpan…' : currentProjectId ? 'Perbarui Proyek' : 'Simpan Proyek'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {showProjectsModal && (
+        <div className="modal-bg" onClick={() => setShowProjectsModal(false)}>
+          <div className="modal proj-list-modal" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
+            <div className="modal-head">
+              <div>
+                <h3>📂 Proyek Tersimpan Saya</h3>
+                <p>Pilih carousel yang pernah Anda simpan ke Supabase untuk langsung diedit ulang</p>
+              </div>
+              <button type="button" className="close" onClick={() => setShowProjectsModal(false)} aria-label="Tutup">×</button>
+            </div>
+            <div className="modal-body">
+              {savedProjects.length === 0 ? (
+                <div className="acct-empty" style={{ padding: '24px 16px' }}>
+                  Belum ada proyek yang disimpan. Setelah membuat carousel di Editor, klik tombol <b>💾 Simpan</b> di pojok kanan atas.
+                </div>
+              ) : (
+                <div className="proj-modal-list">
+                  {savedProjects.map(proj => {
+                    const isActive = proj.id === currentProjectId;
+                    return (
+                      <div key={proj.id} className={`proj-modal-row ${isActive ? 'is-active' : ''}`}>
+                        <div className="proj-thumb-box">
+                          {proj.slides[0] && <SlideThumb slide={proj.slides[0]} brand={brand} w={64} rev={rev} />}
+                        </div>
+                        <div className="proj-modal-info">
+                          <div className="proj-modal-title-row">
+                            <strong>{proj.title}</strong>
+                            {isActive && <span className="proj-active-pill">Sedang Dibuka</span>}
+                          </div>
+                          <small>
+                            {proj.slide_count} slide · {proj.ig_handle} · {formatIndonesianDate(new Date(proj.updated_at))}
+                          </small>
+                        </div>
+                        <div className="proj-modal-actions">
+                          <button type="button" className="btn primary small" onClick={() => openSavedProject(proj)}>
+                            Buka
+                          </button>
+                          <button type="button" className="btn small danger-ghost" onClick={() => handleDeleteSavedProject(proj)}>
+                            Hapus
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+            <div className="modal-foot">
+              <button
+                type="button"
+                className="btn ghost-pill"
+                onClick={() => {
+                  setShowProjectsModal(false);
+                  goStage('akun');
+                }}
+              >
+                Buka Halaman Akun →
+              </button>
+              <button type="button" className="btn primary pill-cta" onClick={() => setShowProjectsModal(false)}>
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showAuthModal && (
+        <AuthModal
+          reason={authReason}
+          onClose={() => setShowAuthModal(false)}
+          onSuccess={msg => say(msg)}
+        />
+      )}
+
+      {upgradeReason && (
+        <div className="modal-bg" onClick={() => setUpgradeReason(null)}>
+          <div className="modal save-modal" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
+            <div className="modal-head">
+              <div>
+                <h3>👑 Fitur Khusus Pro Unlimited</h3>
+                <p>Tingkatkan akun Anda untuk membuka seluruh kemampuan Articall</p>
+              </div>
+              <button type="button" className="close" onClick={() => setUpgradeReason(null)} aria-label="Tutup">×</button>
+            </div>
+            <div className="modal-body">
+              <div className="pro-lock-callout" style={{ marginBottom: 14 }}>
+                <b>Akses Dibatasi pada Paket Gratis</b>
+                <p>{upgradeReason}</p>
+              </div>
+              <ul className="upgrade-list">
+                <li><span>✦</span> Generasi artikel <b>tanpa batas (Unlimited)</b> untuk Mode 1 &amp; Mode 2 AI</li>
+                <li><span>✦</span> Buka seluruh <b>6 Paket Tema</b> &amp; <b>15 Layout Kanvas</b></li>
+                <li><span>✦</span> Aktifkan <b>Download Semua (ZIP)</b> sekaligus dalam satu klik</li>
+              </ul>
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn ghost-pill" onClick={() => setUpgradeReason(null)}>
+                Nanti Saja
+              </button>
+              <button
+                type="button"
+                className="btn primary pill-cta"
+                onClick={() => {
+                  setUpgradeReason(null);
+                  goStage('paket');
+                }}
+              >
+                Lihat Paket Pro Unlimited →
+              </button>
             </div>
           </div>
         </div>

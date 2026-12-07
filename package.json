@@ -16,6 +16,7 @@
     "@capacitor/filesystem": "^8.1.6",
     "@capacitor/share": "^8.0.3",
     "@capacitor/status-bar": "^8.0.4",
+    "@supabase/supabase-js": "^2.120.0",
     "ai": "^7.0.181",
     "jszip": "^3.10.1",
     "next": "^15.0.0",

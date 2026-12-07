@@ -1,30 +1,31 @@
 'use client';
 import { useState } from 'react';
+import type { UserProfile } from '@/lib/db';
+import { FREE_MAX_GENERATIONS, isProUser } from '@/lib/planLimits';
 
 const COMPARISON_ROWS: { feature: string; free: string; pro: string }[] = [
-  { feature: 'Mode 1 · Konversi Teks Asli (Verbatim 100%)', free: 'Tak terbatas', pro: 'Tak terbatas' },
-  { feature: 'Mode 2 · Olah Narasi & Kutipan Gemini AI', free: '3 artikel / hari', pro: 'Unlimited + Prioritas Server' },
+  { feature: 'Kuota Generasi Carousel (Mode 1 & Mode 2 Gemini AI)', free: `Maks. ${FREE_MAX_GENERATIONS} generasi / akun`, pro: 'Unlimited (Tanpa Batas)' },
+  { feature: 'Paket Tema Carousel Utuh (Cover – Penutup)', free: '2 Paket Tema dasar', pro: 'Semua 6 Paket Tema' },
+  { feature: 'Pilihan Tata Letak Kanvas 4:5 (1080×1350)', free: '6 layout dasar (2 per jenis)', pro: 'Semua 15 layout lengkap' },
   { feature: 'Ekstraksi Kredit Redaksi Otomatis (Penulis/Editor/Layouter)', free: '✓ Termasuk', pro: '✓ Termasuk' },
-  { feature: 'Pilihan Tata Letak Kanvas 4:5 (1080×1350)', free: '6 layout dasar', pro: 'Semua 15 layout + Paket Carousel' },
-  { feature: 'Palet Warna & Eksplorasi Warna Kustom', free: 'Preset standar', pro: '10 Preset + Warna Kustom Bebas' },
-  { feature: 'Tipografi & Upload Font Kustom (.ttf/.otf/.woff2 + Google Fonts)', free: 'Font bawaan', pro: '✓ Bebas upload & Google Fonts' },
-  { feature: 'Logo Brand Media Terkunci di Semua Slide', free: '—', pro: '✓ 4 posisi presisi' },
-  { feature: 'Format Ekspor Gambar', free: 'JPG per halaman', pro: 'JPG & PNG Lossless + Unduh ZIP' },
-  { feature: 'Log Telemetri & Progress Streaming AI Real-Time', free: 'Ringkas', pro: '✓ Penuh + Riwayat Token' },
+  { feature: 'Palet Warna, Font Kustom, & Logo Brand', free: '✓ Termasuk', pro: '✓ Termasuk + Prioritas Server' },
+  { feature: 'Format Ekspor Gambar', free: 'JPG/PNG per slide (Halaman Ini)', pro: '✓ Download Semua Sekaligus (ZIP)' },
+  { feature: 'Simpan Proyek ke Cloud Supabase', free: '✓ Termasuk', pro: '✓ Termasuk' },
+  { feature: 'Log Telemetri & Progress Streaming AI Real-Time', free: '✓ Termasuk', pro: '✓ Penuh + Riwayat Token' },
 ];
 
 const FAQS: { q: string; a: string }[] = [
   {
     q: 'Apa perbedaan utama paket Gratis dan Pro Unlimited?',
-    a: 'Paket Gratis dirancang untuk kebutuhan dasar menggunakan Mode 1 (teks asli tanpa perubahan kata) dan percobaan harian Mode 2 AI. Paket Pro Unlimited membuka kuota Gemini AI tanpa batas, seluruh 15 template & bundel carousel, kustomisasi font/logo brand penuh, serta unduhan serentak format ZIP.',
+    a: `Akun Gratis mendapat kuota ${FREE_MAX_GENERATIONS} kali generasi carousel, 2 Paket Tema + 6 layout dasar, dan ekspor per halaman. Paket Pro Unlimited membuka generasi tanpa batas, seluruh 6 Paket Tema + 15 layout kanvas, serta unduh serentak format ZIP.`,
   },
   {
     q: 'Apakah ukuran gambar yang dihasilkan sudah sesuai standar Instagram terbaru?',
     a: 'Ya. Seluruh halaman diekspor dalam resolusi tinggi 1080 × 1350 piksel (rasio portrait 4:5), ukuran optimal feed Instagram agar ruang baca maksimal di layar ponsel.',
   },
   {
-    q: 'Bagaimana sistem pembayaran untuk paket Pro Unlimited?',
-    a: 'Saat ini Articall berada pada tahap rilis awal / mode demonstrasi sehingga gerbang pembayaran otomatis segera hadir. Selama masa evaluasi ini, Anda dapat mencoba langsung seluruh fitur editor dan AI secara penuh.',
+    q: 'Bagaimana cara mengaktifkan / demo paket Pro Unlimited?',
+    a: 'Gerbang pembayaran otomatis segera hadir. Untuk keperluan demo atau pengujian tim redaksi, Admin dapat mengaktifkan status Pro Unlimited pengguna secara instan melalui Panel Admin di halaman Akun.',
   },
   {
     q: 'Apakah saya bisa mengganti siklus langganan dari Bulanan ke Tahunan?',
@@ -32,12 +33,19 @@ const FAQS: { q: string; a: string }[] = [
   },
 ];
 
-export default function PaketView({ onStartFree }: { onStartFree: () => void }) {
+export default function PaketView({
+  profile,
+  onStartFree,
+}: {
+  profile: UserProfile | null;
+  onStartFree: () => void;
+}) {
   const [yearly, setYearly] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [demoNotice, setDemoNotice] = useState(false);
 
   const proPrice = yearly ? 'Rp 47.000' : 'Rp 59.000';
+  const userIsPro = isProUser(profile);
 
   return (
     <main className="subpage-wrap">
@@ -47,7 +55,7 @@ export default function PaketView({ onStartFree }: { onStartFree: () => void }) 
           <span className="subpage-kicker">PAKET LANGGANAN ARTICALL</span>
           <h1>Sederhanakan Produksi Konten Berita Redaksi Anda</h1>
           <p>
-            Pilih paket yang sesuai dengan ritme publikasi tim Anda—mulai dari pemakaian mandiri gratis hingga akses penuh tanpa batas untuk ruang redaksi aktif.
+            Pilih paket yang sesuai dengan ritme publikasi tim Anda—mulai dari akun Gratis (3 generasi) hingga akses Pro Unlimited untuk ruang redaksi aktif.
           </p>
         </div>
 
@@ -74,10 +82,13 @@ export default function PaketView({ onStartFree }: { onStartFree: () => void }) 
         {/* Paket 1: Gratis */}
         <article className="pcard">
           <div className="pcard-top">
-            <span className="t-badge">Starter</span>
+            <div className="pcard-badges">
+              <span className="t-badge">Starter</span>
+              {profile && !userIsPro && <span className="t-badge save">✓ Paket Aktif Anda</span>}
+            </div>
             <h2>Gratis</h2>
             <p className="pcard-desc">
-              Cocok untuk jurnalis lepas, tugas kuliah, atau mencoba konversi cepat naskah berita ke carousel.
+              Cocok untuk mencoba langsung alur kerja Articall, tugas kuliah, atau produksi konten sesekali.
             </p>
             <div className="price-row">
               <strong>Rp 0</strong>
@@ -86,15 +97,15 @@ export default function PaketView({ onStartFree }: { onStartFree: () => void }) 
           </div>
 
           <ul className="pcard-list">
-            <li><span>✓</span> Mode 1 (Teks Asli Verbatim 100%) tanpa batas</li>
-            <li><span>✓</span> Kuota percobaan Mode 2 Gemini AI (3 artikel/hari)</li>
-            <li><span>✓</span> 6 tata letak dasar Cover, Isi Berita, &amp; Penutup</li>
+            <li><span>✓</span> <b>Maksimal {FREE_MAX_GENERATIONS} generasi</b> carousel per akun</li>
+            <li><span>✓</span> Akses <b>2 Paket Tema</b> &amp; <b>6 layout dasar</b> (Cover, Isi, Penutup)</li>
             <li><span>✓</span> Deteksi otomatis baris Penulis, Editor, &amp; Layouter</li>
-            <li><span>✓</span> Ekspor gambar resolusi 1080×1350 (JPG)</li>
+            <li><span>✓</span> Simpan proyek ke cloud Supabase</li>
+            <li><span>✓</span> Unduh slide satu per satu (JPG / PNG 1080×1350)</li>
           </ul>
 
           <button type="button" className="btn ghost-choice full-w" onClick={onStartFree}>
-            <b>Mulai Gunakan Gratis →</b>
+            <b>{profile && !userIsPro ? 'Lanjutkan Buat Carousel →' : 'Mulai Gunakan Gratis →'}</b>
           </button>
         </article>
 
@@ -103,11 +114,12 @@ export default function PaketView({ onStartFree }: { onStartFree: () => void }) 
           <div className="pcard-top">
             <div className="pcard-badges">
               <span className="t-badge pri">Direkomendasikan</span>
+              {userIsPro && <span className="t-badge save">✓ Paket Aktif Anda</span>}
               {yearly && <span className="t-badge save">Tagihan Rp 564.000 / tahun</span>}
             </div>
             <h2>Pro Unlimited</h2>
             <p className="pcard-desc">
-              Untuk pers mahasiswa, portal media digital, dan kreator berita yang membutuhkan otomasi AI &amp; identitas visual penuh.
+              Untuk pers mahasiswa, portal media digital, dan kreator berita yang membutuhkan generasi &amp; template penuh tanpa batas.
             </p>
             <div className="price-row">
               <strong>{proPrice}</strong>
@@ -116,16 +128,19 @@ export default function PaketView({ onStartFree }: { onStartFree: () => void }) 
           </div>
 
           <ul className="pcard-list">
-            <li><span>✦</span> <b>Mode 2 Gemini AI Unlimited</b> + prioritas server model</li>
-            <li><span>✦</span> Akses penuh <b>15 Layout Kanvas</b> &amp; seluruh <b>Paket Carousel</b></li>
-            <li><span>✦</span> Kustomisasi palet warna bebas + penyesuaian kontras otomatis</li>
-            <li><span>✦</span> Upload file font kustom (<code>.ttf/.otf/.woff2</code>) &amp; Google Fonts</li>
-            <li><span>✦</span> Penyematan logo brand media terkunci di semua halaman</li>
-            <li><span>✦</span> Ekspor <b>PNG Lossless</b> &amp; <b>Download Semua (ZIP)</b> sekali klik</li>
+            <li><span>✦</span> <b>Generasi Tanpa Batas (Unlimited)</b> untuk Mode 1 &amp; Mode 2 AI</li>
+            <li><span>✦</span> Akses penuh <b>Semua 6 Paket Tema</b> &amp; <b>15 Layout Kanvas</b></li>
+            <li><span>✦</span> Unduh seluruh slide sekaligus dalam bundel <b>ZIP</b></li>
+            <li><span>✦</span> Kustomisasi palet warna, font kustom, &amp; logo brand penuh</li>
+            <li><span>✦</span> Simpan proyek tanpa batas &amp; riwayat log sistem AI lengkap</li>
           </ul>
 
-          <button type="button" className="btn primary big-choice full-w" onClick={() => setDemoNotice(true)}>
-            <b>Pilih Pro Unlimited</b>
+          <button
+            type="button"
+            className="btn primary big-choice full-w"
+            onClick={() => (userIsPro ? onStartFree() : setDemoNotice(true))}
+          >
+            <b>{userIsPro ? '✓ Anda Sudah Pro Unlimited →' : 'Pilih Pro Unlimited'}</b>
           </button>
         </article>
       </section>
@@ -166,7 +181,7 @@ export default function PaketView({ onStartFree }: { onStartFree: () => void }) 
         <div className="catalog-head">
           <div>
             <h2>Pertanyaan Umum (FAQ)</h2>
-            <p>Informasi seputar kuota pemrosesan AI, format ekspor, dan status berlangganan.</p>
+            <p>Informasi seputar kuota generasi, batasan template, dan status langganan.</p>
           </div>
         </div>
 
@@ -197,17 +212,17 @@ export default function PaketView({ onStartFree }: { onStartFree: () => void }) 
           <div className="modal" role="dialog" aria-modal="true" style={{ maxWidth: 500 }} onClick={e => e.stopPropagation()}>
             <div className="modal-head">
               <div>
-                <h3>🚀 Segera Hadir · Mode Demo Aktif</h3>
+                <h3>🚀 Segera Hadir · Aktivasi Pro Unlimited</h3>
                 <p>Informasi paket Pro Unlimited ({proPrice} / bulan)</p>
               </div>
               <button type="button" className="close" onClick={() => setDemoNotice(false)} aria-label="Tutup">×</button>
             </div>
             <div className="modal-body">
               <div className="info-item">
-                <b>Integrasi Pembayaran Segera Hadir</b>
+                <b>Integrasi Pembayaran Otomatis Segera Hadir</b>
                 <p>
-                  Sistem pembayaran berlangganan otomatis sedang disiapkan untuk peluncuran publik berikutnya.
-                  Selama <b>Mode Demo</b> ini berlangsung, seluruh fitur unggulan <b>Pro Unlimited</b> (Gemini AI, 15 template, font kustom, logo, &amp; ekspor ZIP) sudah dibuka penuh agar dapat langsung Anda uji coba!
+                  Gerbang pembayaran otomatis sedang disiapkan untuk rilis publik berikutnya.
+                  Untuk keperluan pengujian &amp; presentasi, <b>Admin redaksi</b> dapat mengaktifkan paket <b>Pro Unlimited</b> secara langsung melalui <b>Panel Admin</b> di halaman <b>Akun</b>!
                 </p>
               </div>
             </div>
@@ -223,7 +238,7 @@ export default function PaketView({ onStartFree }: { onStartFree: () => void }) 
                   onStartFree();
                 }}
               >
-                Coba Fitur Sekarang →
+                Kembali ke Komposer →
               </button>
             </div>
           </div>

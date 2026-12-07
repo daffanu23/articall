@@ -19,6 +19,9 @@ import {
 
 export const maxDuration = 60;
 
+// Nonaktifkan warning console berulang dari AI SDK di terminal dev/server
+(globalThis as { AI_SDK_LOG_WARNINGS?: boolean }).AI_SDK_LOG_WARNINGS = false;
+
 function getMediaSchema(slideCount: SlideCountMode, wordCount: WordCountMode) {
   const slideInstruction =
     slideCount === 'auto'
@@ -144,8 +147,11 @@ function clampText(text: string, maxChars: number): string {
 }
 
 function formatFriendlyError(rawMessage: string): string {
+  if (/timeout|timed out|abort/i.test(rawMessage)) {
+    return 'Server AI Google terlalu lama merespons (timeout). Silakan coba lagi atau gunakan Simulasi Lokal.';
+  }
   if (rawMessage.includes('503') || rawMessage.includes('high demand') || rawMessage.includes('UNAVAILABLE')) {
-    return 'Server AI Google sedang sibuk (overload). Silakan tunggu 30 detik lalu coba lagi.';
+    return 'Server AI Google sedang sibuk (overload). Silakan coba lagi sebentar atau gunakan Simulasi Lokal.';
   }
   if (rawMessage.includes('401') || rawMessage.includes('API key') || rawMessage.includes('API_KEY_INVALID')) {
     return 'API Key tidak valid. Periksa kembali file .env.local Anda.';
@@ -231,6 +237,8 @@ async function tryGenerate(
         schema: currentSchema,
         prompt: finalPrompt,
         temperature: 0.5,
+        maxRetries: 0,
+        abortSignal: AbortSignal.timeout(25_000),
       });
       return { object: result.object, modelUsed: modelName };
     } catch (error: unknown) {
@@ -238,22 +246,11 @@ async function tryGenerate(
       lastError = error;
       const status = err?.status || err?.statusCode || err?.data?.error?.code;
       if (status === 401) throw error;
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      await new Promise(resolve => setTimeout(resolve, 600));
     }
   }
 
-  await new Promise(resolve => setTimeout(resolve, 2000));
-  try {
-    const result = await generateObject({
-      model: google('gemini-3.5-flash-lite'),
-      schema: currentSchema,
-      prompt: finalPrompt,
-      temperature: 0.5,
-    });
-    return { object: result.object, modelUsed: 'gemini-3.5-flash-lite' };
-  } catch (finalError) {
-    throw lastError || finalError;
-  }
+  throw lastError || new Error('Seluruh percobaan model AI gagal.');
 }
 
 async function tryStreamGenerate(
@@ -263,6 +260,7 @@ async function tryStreamGenerate(
   wordCount: WordCountMode,
   context: string,
   emit: (ev: Omit<Extract<GenerateStreamEvent, { type: 'progress' }>, 'type' | 'elapsedMs'>) => void,
+  reqSignal?: AbortSignal,
 ): Promise<{ object: MediaSchemaOut; modelUsed: string }> {
   let lastError: unknown = null;
   const currentSchema = getMediaSchema(slideCount, wordCount);
@@ -270,22 +268,41 @@ async function tryStreamGenerate(
   const finalPrompt = buildFinalPrompt(prompt, context);
   const expectedSlides = slideCount === 'auto' ? 4 : parseInt(slideCount, 10);
 
-  const attemptModels: string[] = [...MODELS, 'gemini-3.5-flash-lite'];
+  const attemptModels: string[] = [...MODELS];
 
   for (let attempt = 0; attempt < attemptModels.length; attempt++) {
     const modelName = attemptModels[attempt];
-    const isFinalRetry = attempt === attemptModels.length - 1;
+    const isFallback = attempt > 0;
 
     emit({
       step: 'connect',
-      percent: 24,
-      message: isFinalRetry
-        ? `Percobaan ulang ke model ${modelName}…`
+      percent: isFallback ? 26 : 24,
+      message: isFallback
+        ? `Mengalihkan ke model cadangan ${modelName}…`
         : `Menghubungi Google Gemini (${modelName})…`,
-      log: isFinalRetry
-        ? `Retry akhir menggunakan ${modelName} setelah jeda pemulihan 2 detik…`
-        : `Mengirim prompt + skema Zod ke ${modelName} (slide: ${slideCount}, kepadatan: ${wordCount}, grounding: aktif)…`,
+      log: isFallback
+        ? `Beralih cepat ke model cadangan ${modelName}…`
+        : `Mengirim prompt + skema Zod ke ${modelName} (slide: ${slideCount}, kepadatan: ${wordCount}, batas tunggu awal: 12d)…`,
     });
+
+    const ac = new AbortController();
+    let gotFirstToken = false;
+    const firstChunkTimer = setTimeout(() => {
+      if (!gotFirstToken) {
+        ac.abort(new Error(`Timeout: ${modelName} tidak merespons dalam 12 detik`));
+      }
+    }, 12_000);
+    const totalTimer = setTimeout(() => {
+      ac.abort(new Error(`Timeout: pemrosesan ${modelName} melebihi 38 detik`));
+    }, 38_000);
+    const onReqAbort = () => ac.abort(reqSignal?.reason ?? new Error('Dibatalkan oleh pengguna'));
+    if (reqSignal) {
+      if (reqSignal.aborted) {
+        onReqAbort();
+      } else {
+        reqSignal.addEventListener('abort', onReqAbort, { once: true });
+      }
+    }
 
     try {
       const streamRes = streamObject({
@@ -293,6 +310,9 @@ async function tryStreamGenerate(
         schema: currentSchema,
         prompt: finalPrompt,
         temperature: 0.5,
+        maxRetries: 0,
+        abortSignal: ac.signal,
+        onError: () => {},
       });
 
       let loggedCover = false;
@@ -301,6 +321,11 @@ async function tryStreamGenerate(
       let lastEmitTime = 0;
 
       for await (const part of streamRes.fullStream) {
+        if (!gotFirstToken && (part.type === 'object' || part.type === 'text-delta')) {
+          gotFirstToken = true;
+          clearTimeout(firstChunkTimer);
+        }
+
         if (part.type === 'error') {
           throw part.error;
         }
@@ -393,25 +418,31 @@ async function tryStreamGenerate(
       return { object: finalObject, modelUsed: modelName };
     } catch (error: unknown) {
       const err = error as { message?: string; status?: number; statusCode?: number; data?: { error?: { code?: number } } };
-      lastError = error;
-      const msg = err?.message || 'Unknown error';
+      lastError = ac.signal.aborted && ac.signal.reason instanceof Error ? ac.signal.reason : error;
+      const msg = lastError instanceof Error ? lastError.message : err?.message || 'Unknown error';
       const status = err?.status || err?.statusCode || err?.data?.error?.code;
 
+      if (reqSignal?.aborted) {
+        throw lastError;
+      }
       if (status === 401 || msg.includes('401') || msg.includes('API_KEY_INVALID') || msg.includes('API key')) {
         throw error;
       }
 
       if (attempt < attemptModels.length - 1) {
         const nextModel = attemptModels[attempt + 1];
-        const waitMs = attempt === attemptModels.length - 2 ? 2000 : 1000;
         emit({
           step: 'connect',
           percent: 22,
-          message: `Model ${modelName} sibuk, beralih ke ${nextModel}…`,
-          log: `⚠ ${modelName} gagal (${msg.slice(0, 90)}). Menunggu ${waitMs / 1000}d lalu fallback ke ${nextModel}…`,
+          message: `Model ${modelName} lambat/sibuk, cepat beralih ke ${nextModel}…`,
+          log: `⚠ ${modelName} dilewati (${msg.slice(0, 90)}). Failover otomatis ke ${nextModel}…`,
         });
-        await new Promise(resolve => setTimeout(resolve, waitMs));
+        await new Promise(resolve => setTimeout(resolve, 600));
       }
+    } finally {
+      clearTimeout(firstChunkTimer);
+      clearTimeout(totalTimer);
+      if (reqSignal) reqSignal.removeEventListener('abort', onReqAbort);
     }
   }
 
@@ -569,6 +600,7 @@ export async function POST(req: Request) {
               wordCount,
               context,
               ev => send({ type: 'progress', elapsedMs: Date.now() - t0, ...ev }),
+              req.signal,
             );
 
             const { plan, upgradedCount, creditCount } = assemblePlanFromAi(aiOut, prompt, handle);
