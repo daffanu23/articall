@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Articall</string>
+    <string name="title_activity_main">Articall</string>
+    <string name="package_name">com.articall.app</string>
+    <string name="custom_url_scheme">com.articall.app</string>
+</resources>

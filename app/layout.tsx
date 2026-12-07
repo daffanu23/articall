@@ -1,9 +1,16 @@
 import './globals.css';
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 
 export const metadata: Metadata = {
   title: 'Articall – Layout Carousel Berita Instan',
   description: 'Ubah artikel berita menjadi carousel Instagram 1080×1350 yang rapi dan konsisten dalam hitungan menit.',
+};
+
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+  themeColor: '#1e1e1e',
 };
 
 const GFONTS_URL =

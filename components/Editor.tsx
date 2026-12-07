@@ -1,5 +1,8 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapApp } from '@capacitor/app';
+import { StatusBar, Style } from '@capacitor/status-bar';
 import {
   BUILTIN_FONTS, Brand, CREDIT_ROLES, FontOption, H, LogoPos, PAGE_TYPES, PAGE_TYPE_BADGE, PageType, Slide, SlideTypeFields, TEMPLATES, W, getTemplate, newSlide,
 } from '@/lib/types';
@@ -9,15 +12,40 @@ import { Fmt, downloadAll, downloadOne } from '@/lib/export';
 import {
   AiMode,
   GenerateStreamEvent,
-  GeneratedCarouselPlan,
   ProgressStepId,
   SAMPLE_NEWS_ARTICLE,
   SlideCountMode,
   StreamPreviewState,
   VerbatimLayoutStyle,
   WordCountMode,
+  buildLocalAiPlan,
+  buildVerbatimPlan,
+  extractArticleCredits,
   planToSlides,
 } from '@/lib/autoLayout';
+import { ActiveTemplatePreset, applyPresetToSlides } from '@/lib/templateCatalog';
+import SlideThumb from './SlideThumb';
+import TemplateView from './TemplateView';
+import PaketView from './PaketView';
+import BlogView from './BlogView';
+
+export type AppStage = 'chatbox' | 'editor' | 'template' | 'paket' | 'blog';
+
+const STAGE_PATH: Record<AppStage, string> = {
+  chatbox: '/',
+  editor: '/editor',
+  template: '/template',
+  paket: '/paket',
+  blog: '/blog',
+};
+
+function pathToStage(pathname: string): AppStage {
+  if (pathname.startsWith('/template')) return 'template';
+  if (pathname.startsWith('/paket')) return 'paket';
+  if (pathname.startsWith('/blog')) return 'blog';
+  if (pathname.startsWith('/editor')) return 'editor';
+  return 'chatbox';
+}
 
 const PIPELINE_STEPS: { id: ProgressStepId; label: string }[] = [
   { id: 'validate', label: 'Validasi & Kredit' },
@@ -80,17 +108,6 @@ function ImagePicker({ label, hint, value, onFile, onClear }: {
   );
 }
 
-function Thumb({ slide, template, brand, w, rev }: { slide: Slide; template?: string; brand: Brand; w: number; rev: number }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  const h = Math.round((w * H) / W);
-  useEffect(() => {
-    const c = ref.current!.getContext('2d')!;
-    const target = template ? { ...slide, template } : slide;
-    c.save(); c.scale(w / W, h / H); renderSlide(c, target, brand); c.restore();
-  }, [slide, template, brand, rev, w, h]);
-  return <canvas ref={ref} width={w} height={h} />;
-}
-
 function Range({ label, value, min, max, step = 1, suffix = '', onChange }: {
   label: string; value: number; min: number; max: number; step?: number; suffix?: string; onChange: (v: number) => void;
 }) {
@@ -132,7 +149,7 @@ function TrashIcon() {
 
 const initial = (): Slide[] => [newSlide('cover'), newSlide('isi'), newSlide('penutup')];
 
-export default function Editor() {
+export default function Editor({ initialStage = 'chatbox' }: { initialStage?: AppStage } = {}) {
   const [slides, setSlides] = useState<Slide[]>(initial);
   const [cur, setCur] = useState(0);
   const [tab, setTab] = useState<Tab>('template');
@@ -146,8 +163,9 @@ export default function Editor() {
   const [over, setOver] = useState(false);
   const [rev, setRev] = useState(0);
 
-  // Alur 2 tahap: 1) Chatbox input artikel -> 2) Editor kustomisasi
-  const [stage, setStage] = useState<'chatbox' | 'editor'>('chatbox');
+  // Navigasi halaman utama: Komposer ('chatbox'), Editor, Template, Paket, & Blog
+  const [stage, setStage] = useState<AppStage>(initialStage);
+  const [activePreset, setActivePreset] = useState<ActiveTemplatePreset | null>(null);
   const [aiMode, setAiMode] = useState<AiMode>('verbatim');
   const [articleText, setArticleText] = useState('');
   const [aiSlideCount, setAiSlideCount] = useState<SlideCountMode>('auto');
@@ -159,6 +177,10 @@ export default function Editor() {
   const [aiError, setAiError] = useState('');
   const [aiNeedsKey, setAiNeedsKey] = useState(false);
   const [aiNote, setAiNote] = useState('');
+  const [isNative, setIsNative] = useState(false);
+  const [apiBaseUrl, setApiBaseUrl] = useState(() => (process.env.NEXT_PUBLIC_API_BASE_URL || '').trim());
+  const [apiUrlDraft, setApiUrlDraft] = useState(() => (process.env.NEXT_PUBLIC_API_BASE_URL || '').trim());
+  const [needsApiUrl, setNeedsApiUrl] = useState(false);
 
   // State progress real-time & log sistem (untuk user & presentasi dev)
   const [progStep, setProgStep] = useState<ProgressStepId>('validate');
@@ -169,12 +191,58 @@ export default function Editor() {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [showDevLog, setShowDevLog] = useState(true);
   const [showLogModal, setShowLogModal] = useState(false);
-  const [infoModal, setInfoModal] = useState<'none' | 'paket' | 'blog'>('none');
   const [lastRunSummary, setLastRunSummary] = useState<{
     modelUsed: string;
     durationSec: string;
     slideTotal: number;
   } | null>(null);
+
+  const goStage = useCallback((next: AppStage) => {
+    setStage(next);
+    if (typeof window !== 'undefined') {
+      const targetPath = STAGE_PATH[next];
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState(null, '', targetPath);
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setStage(pathToStage(window.location.pathname));
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  useEffect(() => {
+    const native = Capacitor.isNativePlatform();
+    setIsNative(native);
+    const saved = typeof window !== 'undefined' ? window.localStorage.getItem('articall_api_base_url') : null;
+    if (saved && saved.trim()) {
+      setApiBaseUrl(saved.trim());
+      setApiUrlDraft(saved.trim());
+    }
+    if (native) {
+      StatusBar.setStyle({ style: Style.Dark }).catch(() => {});
+      StatusBar.setBackgroundColor({ color: '#1e1e1e' }).catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    const listenerPromise = CapApp.addListener('backButton', () => {
+      if (showLogModal) {
+        setShowLogModal(false);
+      } else if (stage !== 'chatbox') {
+        goStage('chatbox');
+      } else {
+        CapApp.exitApp();
+      }
+    });
+    return () => {
+      listenerPromise.then(handle => handle.remove()).catch(() => {});
+    };
+  }, [stage, showLogModal, goStage]);
 
   const cvRef = useRef<HTMLCanvasElement>(null);
   const logBoxRef = useRef<HTMLDivElement>(null);
@@ -260,7 +328,7 @@ export default function Editor() {
   // Panah kiri/kanan = pindah halaman (kecuali sedang mengetik atau di chatbox/modal)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (stage !== 'editor' || showLogModal || infoModal !== 'none') return;
+      if (stage !== 'editor' || showLogModal) return;
       const t = e.target as HTMLElement;
       if (/INPUT|TEXTAREA|SELECT/.test(t.tagName)) return;
       if (e.key === 'ArrowLeft') setCur(c => Math.max(0, c - 1));
@@ -268,7 +336,7 @@ export default function Editor() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [slides.length, stage, showLogModal, infoModal]);
+  }, [slides.length, stage, showLogModal]);
 
   // Stopwatch waktu berjalan saat proses AI berlangsung
   useEffect(() => {
@@ -393,13 +461,14 @@ export default function Editor() {
     try { await fn(); say(ok); } catch { say('Gagal mengunduh, coba lagi.'); } finally { setBusy(false); }
   };
 
-  const generateFromArticle = async (useFallback = false) => {
+  const generateFromArticle = async (useFallback = false, overrideApiBase?: string) => {
     if (!articleText.trim()) {
       setAiError('Tempelkan atau ketik artikel terlebih dahulu.');
       return;
     }
     setAiError('');
     setAiNeedsKey(false);
+    setNeedsApiUrl(false);
     setAiNote('');
     setProgStep('validate');
     setProgPercent(5);
@@ -410,7 +479,83 @@ export default function Editor() {
 
     try {
       const penutupHandle = igHandle.trim() || slides.find(x => x.type === 'penutup')?.handle || '@akunmedia';
-      const res = await fetch('/api/generate', {
+
+      // Pada APK Android native, Mode 1 (Verbatim) dan Simulasi Lokal berjalan 100% offline di perangkat
+      if (Capacitor.isNativePlatform() && (aiMode === 'verbatim' || useFallback)) {
+        const t0 = Date.now();
+        const words = articleText.trim().split(/\s+/).filter(Boolean).length;
+        const paras = articleText.trim().split(/\n+/).filter(p => p.trim()).length;
+        const { credits: detectedCredits } = extractArticleCredits(articleText);
+
+        setProgStep('validate');
+        setProgPercent(18);
+        setProgMsg('Memvalidasi naskah & mengekstrak kredit redaksi…');
+        setProgLogs(prev => [
+          ...prev,
+          {
+            time: '+0.05d',
+            text: `Naskah diterima offline: ${words} kata (${paras} paragraf). Kredit: ${
+              detectedCredits.length > 0 ? detectedCredits.map(c => `${c.role} (${c.name})`).join(', ') : 'tidak ada'
+            }.`,
+          },
+        ]);
+        await new Promise(r => setTimeout(r, 120));
+
+        setProgStep('connect');
+        setProgPercent(52);
+        setProgMsg(aiMode === 'verbatim' ? 'Memecah paragraf verbatim di perangkat…' : 'Menjalankan perangkum lokal offline…');
+        const plan =
+          aiMode === 'verbatim'
+            ? buildVerbatimPlan(articleText, layoutStyle, penutupHandle)
+            : buildLocalAiPlan(articleText, aiInstruction, penutupHandle, aiSlideCount, aiWordCount);
+
+        setProgPreview({
+          kicker: plan.cover.kicker,
+          cover: plan.cover.title.replace(/\n/g, ' '),
+          slides: plan.slides.map(sl => ({ title: sl.title, template: sl.template ?? 'teks' })),
+          hasOutro: true,
+        });
+        await new Promise(r => setTimeout(r, 140));
+
+        setProgStep('layout');
+        setProgPercent(88);
+        setProgMsg('Memverifikasi kapasitas kanvas 1080×1350…');
+        await new Promise(r => setTimeout(r, 100));
+
+        const durationMs = Math.max(120, Date.now() - t0);
+        const durationSec = (durationMs / 1000).toFixed(2);
+        const nextSlides = applyPresetToSlides(planToSlides(plan, s), activePreset);
+        const engineLabel = aiMode === 'verbatim' ? 'verbatim-offline' : 'local-offline';
+
+        setProgStep('done');
+        setProgPercent(100);
+        setProgMsg('Layout selesai dibuat!');
+        setProgLogs(prev => [
+          ...prev,
+          { time: `+${durationSec}d`, text: `✓ Selesai offline (${engineLabel}): 1 Cover + ${plan.slides.length} Slide Isi + 1 Penutup.` },
+        ]);
+        setLastRunSummary({ modelUsed: engineLabel, durationSec, slideTotal: nextSlides.length });
+        setElapsedSec(durationMs / 1000);
+
+        await new Promise(r => setTimeout(r, 380));
+        setSlides(nextSlides);
+        setCur(0);
+        goStage('editor');
+        say(`${nextSlides.length} halaman selesai di-layout offline (${durationSec}d)`);
+        return;
+      }
+
+      const cleanBase = (overrideApiBase ?? apiBaseUrl).trim().replace(/\/+$/, '');
+      if (Capacitor.isNativePlatform() && !cleanBase) {
+        setNeedsApiUrl(true);
+        setAiNeedsKey(true);
+        throw new Error(
+          'Mode 2 (Gemini AI) di APK membutuhkan URL backend Vercel Anda. Masukkan URL Vercel di bawah atau gunakan Mode 1 / Simulasi Lokal (Offline).',
+        );
+      }
+
+      const endpoint = cleanBase ? `${cleanBase}/api/generate` : '/api/generate';
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -476,7 +621,7 @@ export default function Editor() {
         throw new Error('Aliran respons selesai tanpa data hasil layout.');
       }
 
-      const nextSlides = planToSlides(finalResult.plan, s);
+      const nextSlides = applyPresetToSlides(planToSlides(finalResult.plan, s), activePreset);
       const durationSec = (finalResult.durationMs / 1000).toFixed(2);
       setLastRunSummary({
         modelUsed: finalResult.modelUsed || finalResult.source,
@@ -490,7 +635,7 @@ export default function Editor() {
 
       setSlides(nextSlides);
       setCur(0);
-      setStage('editor');
+      goStage('editor');
       say(
         finalResult.source === 'fallback'
           ? `${nextSlides.length} halaman dibuat (${durationSec}d · simulasi lokal)`
@@ -510,7 +655,7 @@ export default function Editor() {
           <button
             type="button"
             className="logo-btn"
-            onClick={() => setStage('chatbox')}
+            onClick={() => goStage('chatbox')}
             title="Articall – Halaman Input Artikel"
             aria-label="Articall Beranda"
           >
@@ -524,22 +669,22 @@ export default function Editor() {
         <nav className="nav-links" aria-label="Navigasi Utama">
           <button
             type="button"
-            className={stage === 'editor' && tab === 'template' ? 'on' : ''}
-            onClick={() => { setStage('editor'); setTab('template'); }}
+            className={stage === 'template' ? 'on' : ''}
+            onClick={() => goStage('template')}
           >
             Template
           </button>
           <button
             type="button"
-            className={infoModal === 'paket' ? 'on' : ''}
-            onClick={() => setInfoModal('paket')}
+            className={stage === 'paket' ? 'on' : ''}
+            onClick={() => goStage('paket')}
           >
             Paket
           </button>
           <button
             type="button"
-            className={infoModal === 'blog' ? 'on' : ''}
-            onClick={() => setInfoModal('blog')}
+            className={stage === 'blog' ? 'on' : ''}
+            onClick={() => goStage('blog')}
           >
             Blog
           </button>
@@ -547,10 +692,10 @@ export default function Editor() {
 
         <div className="nav-right">
           {stage === 'chatbox' ? (
-            <button type="button" className="btn ghost-pill" onClick={() => setStage('editor')}>
+            <button type="button" className="btn ghost-pill" onClick={() => goStage('editor')}>
               Editor Manual →
             </button>
-          ) : (
+          ) : stage === 'editor' ? (
             <>
               {progLogs.length > 0 && (
                 <button
@@ -562,7 +707,7 @@ export default function Editor() {
                   🖥 Log Sistem{lastRunSummary ? ` · ${lastRunSummary.durationSec}d` : ''}
                 </button>
               )}
-              <button type="button" className="btn ghost-pill" onClick={() => setStage('chatbox')}>
+              <button type="button" className="btn ghost-pill" onClick={() => goStage('chatbox')}>
                 ← Artikel Baru
               </button>
               <select
@@ -591,6 +736,15 @@ export default function Editor() {
                 {busy ? 'Memproses…' : 'Download Semua'}
               </button>
             </>
+          ) : (
+            <>
+              <button type="button" className="btn ghost-pill" onClick={() => goStage('chatbox')}>
+                ← Komposer Artikel
+              </button>
+              <button type="button" className="btn primary pill-cta" onClick={() => goStage('editor')}>
+                Buka Editor →
+              </button>
+            </>
           )}
         </div>
       </header>
@@ -604,6 +758,19 @@ export default function Editor() {
 
             {/* Kartu 1: Komposer Artikel Utama */}
             <div className="composer-card">
+              {activePreset && (
+                <div className="preset-active-bar">
+                  <span>🎨 Preset Aktif: <b>{activePreset.name}</b></span>
+                  <button
+                    type="button"
+                    className="preset-clear"
+                    onClick={() => setActivePreset(null)}
+                    title="Lepas preset template"
+                  >
+                    × Lepas
+                  </button>
+                </div>
+              )}
               <div className="composer-util">
                 <span className="mode-hint">
                   {aiMode === 'verbatim'
@@ -797,15 +964,67 @@ export default function Editor() {
             {aiError && (
               <div className="warn hero-alert">
                 <p style={{ margin: 0 }}>⚠ {aiError}</p>
-                {aiNeedsKey && (
+                {(needsApiUrl || (isNative && aiMode === 'ai')) && (
+                  <div className="api-url-box">
+                    <span className="field-label">URL Backend Vercel (untuk Mode 2 Gemini AI)</span>
+                    <div className="gfont-row">
+                      <input
+                        type="text"
+                        value={apiUrlDraft}
+                        placeholder="https://articall.vercel.app"
+                        onChange={e => setApiUrlDraft(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn small primary"
+                        onClick={() => {
+                          const normalized = apiUrlDraft.trim().replace(/\/+$/, '');
+                          if (!normalized) {
+                            say('Masukkan URL Vercel terlebih dahulu');
+                            return;
+                          }
+                          setApiBaseUrl(normalized);
+                          if (typeof window !== 'undefined') {
+                            window.localStorage.setItem('articall_api_base_url', normalized);
+                          }
+                          generateFromArticle(false, normalized);
+                        }}
+                      >
+                        Simpan &amp; Coba Lagi
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {(aiNeedsKey || isNative) && (
                   <button type="button" className="btn small" style={{ marginTop: 8 }} onClick={() => generateFromArticle(true)}>
-                    Gunakan Simulasi Lokal (Tanpa API Key)
+                    Gunakan Simulasi Lokal ({isNative ? 'Offline' : 'Tanpa API Key'})
                   </button>
                 )}
               </div>
             )}
           </section>
         </main>
+      ) : stage === 'template' ? (
+        <TemplateView
+          brand={brand}
+          rev={rev}
+          activePreset={activePreset}
+          onUseForArticle={preset => {
+            setActivePreset(preset);
+            goStage('chatbox');
+            say(`Preset "${preset.name}" dipilih untuk artikel Anda`);
+          }}
+          onEditDirectly={(nextSlides, startIdx = 0) => {
+            setSlides(nextSlides);
+            setCur(startIdx);
+            goStage('editor');
+            say('Template dimuat ke Editor');
+          }}
+        />
+      ) : stage === 'paket' ? (
+        <PaketView onStartFree={() => goStage('chatbox')} />
+      ) : stage === 'blog' ? (
+        <BlogView onToast={say} />
       ) : (
         <main className="app">
           {/* ===== Kolom Kiri: Preview Mengambang + Tombol Aksi + Filmstrip ===== */}
@@ -873,7 +1092,7 @@ export default function Editor() {
             <ol className="strip">
               {slides.map((sl, i) => (
                 <li key={sl.id} className={i === cur ? 'active' : ''} onClick={() => setCur(i)}>
-                  <Thumb slide={sl} brand={brand} w={92} rev={rev} />
+                  <SlideThumb slide={sl} brand={brand} w={92} rev={rev} />
                   <b>{i + 1} · {PAGE_TYPE_BADGE[sl.type]}</b>
                 </li>
               ))}
@@ -903,7 +1122,7 @@ export default function Editor() {
 
             <div className="tab-body">
               {tab === 'template' && (<>
-                <button type="button" className="ai-banner" onClick={() => setStage('chatbox')}>
+                <button type="button" className="ai-banner" onClick={() => goStage('chatbox')}>
                   ← Ganti / Proses Artikel Baru <b>Buka Chatbox →</b>
                 </button>
                 <section>
@@ -919,7 +1138,7 @@ export default function Editor() {
                   <div className="tpl">
                     {TEMPLATES[s.type].map(t => (
                       <button key={`${s.type}-${t.id}`} type="button" className={s.template === t.id ? 'on' : ''} onClick={() => patch({ template: t.id })}>
-                        <Thumb slide={s} template={t.id} brand={brand} w={120} rev={rev} />
+                        <SlideThumb slide={s} template={t.id} brand={brand} w={120} rev={rev} />
                         <span>{t.label}</span>
                       </button>
                     ))}
@@ -1166,52 +1385,6 @@ export default function Editor() {
             </div>
             <div className="modal-foot">
               <button type="button" className="btn primary" onClick={() => setShowLogModal(false)}>Tutup</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {infoModal !== 'none' && (
-        <div className="modal-bg" onClick={() => setInfoModal('none')}>
-          <div className="modal" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
-            <div className="modal-head">
-              <div>
-                <h3>{infoModal === 'paket' ? 'Paket Pemrosesan Articall' : 'Panduan & Tips Redaksi Carousel'}</h3>
-                <p>{infoModal === 'paket' ? 'Pilih metode konversi artikel sesuai kebutuhan redaksi Anda' : 'Praktik terbaik mengubah berita panjang menjadi visual Instagram 4:5'}</p>
-              </div>
-              <button type="button" className="close" onClick={() => setInfoModal('none')} aria-label="Tutup">×</button>
-            </div>
-            <div className="modal-body info-cards">
-              {infoModal === 'paket' ? (
-                <>
-                  <div className="info-item">
-                    <b>Mode 1 · Verbatim Redaksi (Instan &amp; Tanpa Perubahan Kata)</b>
-                    <p>Mempertahankan 100% kalimat asli naskah berita, mengekstrak baris Penulis/Penyunting/Layouter otomatis ke Cover, dan menata ke kanvas 1080×1350.</p>
-                  </div>
-                  <div className="info-item">
-                    <b>Mode 2 · Gemini AI Carousel Engine</b>
-                    <p>Menyusun narasi carousel terstruktur, membedakan kutipan langsung dengan atribusi biasa, menjaga kepadatan kata agar tidak terpotong di kanvas, serta menampilkan log streaming real-time.</p>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="info-item">
-                    <b>1. Gunakan Rasio Portrait 4:5 (1080×1350 px)</b>
-                    <p>Ukuran resmi feed Instagram modern yang memaksimalkan ruang baca di layar ponsel dibandingkan rasio persegi 1:1.</p>
-                  </div>
-                  <div className="info-item">
-                    <b>2. Pisahkan Kutipan Langsung dari Penyebutan Tokoh</b>
-                    <p>Template Kutipan bekerja paling kuat untuk kalimat ber-tanda petik (&ldquo;…&rdquo;), sedangkan penyebutan narasumber tanpa kutipan lebih rapi di template Foto Atas atau Panel.</p>
-                  </div>
-                  <div className="info-item">
-                    <b>3. Cantumkan Kredit Redaksi di Akhir Naskah</b>
-                    <p>Tulis baris seperti <code>Penulis: …</code>, <code>Editor: …</code>, dan <code>Layouter: …</code> di bawah berita agar otomatis terisi pada slide Cover.</p>
-                  </div>
-                </>
-              )}
-            </div>
-            <div className="modal-foot">
-              <button type="button" className="btn primary" onClick={() => setInfoModal('none')}>Mengerti</button>
             </div>
           </div>
         </div>

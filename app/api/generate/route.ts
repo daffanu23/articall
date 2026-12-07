@@ -418,6 +418,16 @@ async function tryStreamGenerate(
   throw lastError || new Error('Seluruh percobaan model AI gagal.');
 }
 
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+};
+
+export async function OPTIONS() {
+  return new Response(null, { status: 204, headers: CORS_HEADERS });
+}
+
 export async function POST(req: Request) {
   try {
     const body = await req.json();
@@ -436,7 +446,7 @@ export async function POST(req: Request) {
     const wantsStream = Boolean(body?.stream);
 
     if (!prompt) {
-      return NextResponse.json({ error: 'Prompt / teks berita wajib diisi.' }, { status: 400 });
+      return NextResponse.json({ error: 'Prompt / teks berita wajib diisi.' }, { status: 400, headers: CORS_HEADERS });
     }
 
     // Mode streaming real-time (NDJSON) untuk progress bar user & log presentasi dev
@@ -598,6 +608,7 @@ export async function POST(req: Request) {
 
       return new Response(stream, {
         headers: {
+          ...CORS_HEADERS,
           'Content-Type': 'application/x-ndjson; charset=utf-8',
           'Cache-Control': 'no-cache, no-transform',
           'X-Accel-Buffering': 'no',
@@ -607,17 +618,23 @@ export async function POST(req: Request) {
 
     // Jalur JSON non-stream (kompatibilitas cadangan)
     if (mode === 'verbatim') {
-      return NextResponse.json({
-        plan: buildVerbatimPlan(prompt, layoutStyle, handle),
-        source: 'verbatim',
-      });
+      return NextResponse.json(
+        {
+          plan: buildVerbatimPlan(prompt, layoutStyle, handle),
+          source: 'verbatim',
+        },
+        { headers: CORS_HEADERS },
+      );
     }
 
     if (useFallback) {
-      return NextResponse.json({
-        plan: buildLocalAiPlan(prompt, context, handle, slideCount, wordCount),
-        source: 'fallback',
-      });
+      return NextResponse.json(
+        {
+          plan: buildLocalAiPlan(prompt, context, handle, slideCount, wordCount),
+          source: 'fallback',
+        },
+        { headers: CORS_HEADERS },
+      );
     }
 
     const apiKey = String(
@@ -633,15 +650,18 @@ export async function POST(req: Request) {
           error: 'API Key belum dikonfigurasi. Tambahkan GOOGLE_GENERATIVE_AI_API_KEY di file .env.local lalu restart server.',
           needsKey: true,
         },
-        { status: 500 },
+        { status: 500, headers: CORS_HEADERS },
       );
     }
 
     const { object: aiOut, modelUsed } = await tryGenerate(apiKey, prompt, slideCount, wordCount, context);
     const { plan } = assemblePlanFromAi(aiOut, prompt, handle);
-    return NextResponse.json({ plan, source: 'gemini', modelUsed });
+    return NextResponse.json({ plan, source: 'gemini', modelUsed }, { headers: CORS_HEADERS });
   } catch (error: unknown) {
     const err = error as { message?: string };
-    return NextResponse.json({ error: formatFriendlyError(err?.message || 'Unknown error') }, { status: 500 });
+    return NextResponse.json(
+      { error: formatFriendlyError(err?.message || 'Unknown error') },
+      { status: 500, headers: CORS_HEADERS },
+    );
   }
 }
