@@ -225,6 +225,78 @@ function splitLongPiece(text: string, maxChars: number): string[] {
   return out;
 }
 
+function partitionUnitsBalanced(units: string[], targetGroups: number): string[] {
+  const k = Math.max(1, Math.min(targetGroups, units.length));
+  if (k === 1) return [units.join('\n\n')];
+  if (k === units.length) return units;
+
+  const groups: string[] = [];
+  let idx = 0;
+  let remainingChars = units.reduce((sum, u) => sum + u.length, 0);
+
+  for (let g = 0; g < k; g++) {
+    const groupsLeft = k - g;
+    const ideal = remainingChars / groupsLeft;
+    const chunk: string[] = [];
+    let chunkChars = 0;
+
+    while (idx < units.length) {
+      const unitsLeftAfter = units.length - idx - 1;
+      chunk.push(units[idx]);
+      chunkChars += units[idx].length;
+      remainingChars -= units[idx].length;
+      idx++;
+
+      if (groupsLeft === 1) continue;
+      if (unitsLeftAfter < groupsLeft - 1) break;
+      if (chunkChars >= ideal) break;
+    }
+
+    groups.push(chunk.join('\n\n'));
+  }
+
+  return groups;
+}
+
+function expandUnitsForTarget(paragraphs: string[], target: number): string[] {
+  let units = [...paragraphs];
+  if (units.length < target) {
+    units = paragraphs.flatMap(p => {
+      const sents = p.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean);
+      return sents.length > 0 ? sents : [p];
+    });
+  }
+
+  let guard = 0;
+  while (units.length < target && guard < 20) {
+    guard++;
+    let bestIdx = -1;
+    let bestLen = 0;
+    for (let i = 0; i < units.length; i++) {
+      if (units[i].length > bestLen && units[i].includes(' ')) {
+        bestLen = units[i].length;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx === -1) break;
+    const text = units[bestIdx];
+    const mid = Math.floor(text.length / 2);
+    const rightSpace = text.indexOf(' ', mid);
+    const leftSpace = text.lastIndexOf(' ', mid);
+    const splitAt =
+      leftSpace > 12 && (rightSpace === -1 || mid - leftSpace <= rightSpace - mid)
+        ? leftSpace
+        : rightSpace;
+    if (splitAt <= 0 || splitAt >= text.length - 1) break;
+    const first = text.slice(0, splitAt).trim();
+    const second = text.slice(splitAt + 1).trim();
+    if (!first || !second) break;
+    units.splice(bestIdx, 1, first, second);
+  }
+
+  return units;
+}
+
 /**
  * Mode 1: Teks Asli (Tanpa Intervensi AI).
  * Mempertahankan kata demi kata dari artikel pengguna tanpa merangkum atau mengubah kalimat,
@@ -234,6 +306,7 @@ export function buildVerbatimPlan(
   rawText: string,
   style: VerbatimLayoutStyle = 'varied',
   handle = '@akunmedia',
+  slideCount: SlideCountMode = 'auto',
 ): GeneratedCarouselPlan {
   const { cleanText, credits } = extractArticleCredits(rawText);
   const paragraphs = cleanText
@@ -268,6 +341,43 @@ export function buildVerbatimPlan(
   const seq = style === 'text-focused'
     ? ['teks', 'dua-kolom']
     : ['foto-atas', 'teks', 'panel', 'dua-kolom', 'foto-bawah'];
+
+  if (slideCount !== 'auto') {
+    const target = Math.max(1, parseInt(slideCount, 10) || 3);
+    const sourceParas = bodyParagraphs.length > 0 ? bodyParagraphs : paragraphs;
+    const units = expandUnitsForTarget(sourceParas, target);
+    const grouped = partitionUnitsBalanced(units, target);
+
+    const exactSlides = grouped.map((bodyText, idx) => {
+      const preferredTpl =
+        style === 'text-focused'
+          ? bodyText.length > 360
+            ? 'dua-kolom'
+            : 'teks'
+          : seq[idx % seq.length];
+      return ensureSlideFitsTemplate({
+        title: '',
+        body: bodyText.trim(),
+        template: preferredTpl,
+      });
+    });
+
+    return {
+      cover: {
+        kicker,
+        title: coverTitle,
+        template: style === 'text-focused' ? 'poster' : 'foto-bawah',
+        credits,
+      },
+      slides: exactSlides,
+      penutup: {
+        title: 'Baca Selengkapnya',
+        body: 'Simpan dan bagikan informasi ini. Ikuti terus pembaruan berita terbaru kami.',
+        handle,
+        template: 'qr-tengah',
+      },
+    };
+  }
 
   const slides: { title: string; body: string; template: string }[] = [];
   let pendingHeading = '';

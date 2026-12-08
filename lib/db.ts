@@ -1,6 +1,6 @@
 import { getSupabaseClient } from './supabase/client';
 import { Slide } from './types';
-import { deserializeSlides, serializeSlides } from './slideSerializer';
+import { MEDIA_SLOTS, deserializeSlides, serializeSlides } from './slideSerializer';
 import { BlogCategory, BlogPost, formatIndonesianDate } from './blogStore';
 
 export type UserRole = 'user' | 'admin';
@@ -145,6 +145,72 @@ export async function fetchMyProjects(userId: string): Promise<SavedProject[]> {
   return ((data as ProjectRow[]) ?? []).map(mapProjectRow);
 }
 
+const PROJECT_MEDIA_BUCKET = 'project-media';
+const MAX_UPLOAD_DIM = 1400;
+
+async function imageElementToUploadBlob(
+  im: HTMLImageElement,
+  preferPng: boolean,
+): Promise<{ blob: Blob; ext: string; contentType: string } | null> {
+  if (typeof window === 'undefined') return null;
+  const w = im.naturalWidth || im.width;
+  const h = im.naturalHeight || im.height;
+  if (!w || !h) return null;
+
+  const scale = Math.min(1, MAX_UPLOAD_DIM / Math.max(w, h));
+  const tw = Math.max(1, Math.round(w * scale));
+  const th = Math.max(1, Math.round(h * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = tw;
+  canvas.height = th;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(im, 0, 0, tw, th);
+
+  const contentType = preferPng ? 'image/png' : 'image/jpeg';
+  const ext = preferPng ? 'png' : 'jpg';
+  const quality = preferPng ? undefined : 0.86;
+
+  const blob = await new Promise<Blob | null>(resolve => {
+    canvas.toBlob(b => resolve(b), contentType, quality);
+  });
+  return blob ? { blob, ext, contentType } : null;
+}
+
+async function uploadSlideMedia(userId: string, slides: Slide[]): Promise<Slide[]> {
+  if (typeof window === 'undefined') return slides;
+  const sb = getSupabaseClient();
+  if (!sb) return slides;
+
+  return Promise.all(
+    slides.map(async sl => {
+      const next: Slide = { ...sl };
+      for (const [imgKey, urlKey] of MEDIA_SLOTS) {
+        const im = sl[imgKey];
+        if (!im || sl[urlKey]) continue;
+        try {
+          const preferPng = Boolean(sl.isCutout || imgKey === 'badgeImg' || imgKey === 'qr');
+          const encoded = await imageElementToUploadBlob(im, preferPng);
+          if (!encoded) continue;
+          const filePath = `${userId}/${sl.id}_${imgKey}_${Date.now()}.${encoded.ext}`;
+          const { error: upErr } = await sb.storage
+            .from(PROJECT_MEDIA_BUCKET)
+            .upload(filePath, encoded.blob, { upsert: true, contentType: encoded.contentType });
+          if (upErr) continue;
+          const { data: pub } = sb.storage.from(PROJECT_MEDIA_BUCKET).getPublicUrl(filePath);
+          if (pub?.publicUrl) {
+            next[urlKey] = pub.publicUrl;
+          }
+        } catch {
+          // Jangan gagalkan simpan teks/layout bila upload gambar sementara gagal
+        }
+      }
+      return next;
+    }),
+  );
+}
+
 export async function saveProject(input: {
   id?: string | null;
   userId: string;
@@ -154,15 +220,16 @@ export async function saveProject(input: {
   slides: Slide[];
 }): Promise<SavedProject> {
   const sb = mustClient();
-  const serialized = serializeSlides(input.slides);
-  const coverPalette = input.slides[0]?.palette || 'midnight';
+  const slidesWithUrls = await uploadSlideMedia(input.userId, input.slides);
+  const serialized = serializeSlides(slidesWithUrls);
+  const coverPalette = slidesWithUrls[0]?.palette || 'midnight';
   const payload = {
     user_id: input.userId,
     title: input.title.trim() || 'Carousel Tanpa Judul',
     article_text: input.articleText,
     ig_handle: input.igHandle || '@akunmedia',
     slides_json: serialized,
-    slide_count: input.slides.length,
+    slide_count: slidesWithUrls.length,
     cover_palette: coverPalette,
   };
 

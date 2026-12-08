@@ -25,7 +25,7 @@ import {
   planToSlides,
 } from '@/lib/autoLayout';
 import { ActiveTemplatePreset, CAROUSEL_BUNDLES, SINGLE_LAYOUT_ITEMS, applyPresetToSlides } from '@/lib/templateCatalog';
-import { serializeSlides } from '@/lib/slideSerializer';
+import { hydrateSlideImages, serializeSlides } from '@/lib/slideSerializer';
 import { clearEditorProgress, loadEditorProgress, saveEditorProgress, saveEditorProgressSync } from '@/lib/draftStore';
 import { removeImageBackground } from '@/lib/cutout';
 import {
@@ -50,7 +50,35 @@ export type AppStage = 'chatbox' | 'editor' | 'template' | 'paket' | 'blog' | 'a
 type AutoSaveState = 'idle' | 'pending' | 'saving' | 'saved' | 'local' | 'error';
 
 const buildSnapshotSig = (sl: Slide[], art: string, handle: string, title: string) =>
-  JSON.stringify({ s: serializeSlides(sl), a: art, h: handle, t: title });
+  JSON.stringify({
+    s: serializeSlides(sl),
+    m: sl.map(x => [
+      x.img?.src || x.imgUrl || '',
+      x.img2?.src || x.img2Url || '',
+      x.img3?.src || x.img3Url || '',
+      x.badgeImg?.src || x.badgeImgUrl || '',
+      x.qr?.src || x.qrUrl || '',
+    ]),
+    a: art,
+    h: handle,
+    t: title,
+  });
+
+const mergeUploadedMediaUrls = (current: Slide[], savedSlides: Slide[]): Slide[] => {
+  const byId = new Map(savedSlides.map(x => [x.id, x]));
+  return current.map(sl => {
+    const matched = byId.get(sl.id);
+    if (!matched) return sl;
+    return {
+      ...sl,
+      imgUrl: sl.imgUrl || matched.imgUrl,
+      img2Url: sl.img2Url || matched.img2Url,
+      img3Url: sl.img3Url || matched.img3Url,
+      badgeImgUrl: sl.badgeImgUrl || matched.badgeImgUrl,
+      qrUrl: sl.qrUrl || matched.qrUrl,
+    };
+  });
+};
 
 const formatTimeHHMM = (d = new Date()) =>
   `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -254,6 +282,12 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
   const remainingGens = Math.max(0, FREE_MAX_GENERATIONS - usedGenerations);
 
   const goStage = useCallback((next: AppStage) => {
+    if (stage === 'editor' && next !== 'editor' && hasUserEditedRef.current) {
+      void saveEditorProgress({
+        ...latestProgressRef.current,
+        updatedAt: Date.now(),
+      });
+    }
     setStage(next);
     if (typeof window !== 'undefined') {
       const targetPath = STAGE_PATH[next];
@@ -262,7 +296,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
-  }, []);
+  }, [stage]);
 
   useEffect(() => {
     const onPop = () => setStage(pathToStage(window.location.pathname));
@@ -650,7 +684,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
       setSlides(a =>
         a.map(x =>
           x.id === targetSlideId
-            ? { ...x, origImg: source, img: cutoutImg, isCutout: true, zoom: 1, px: 0, py: 0 }
+            ? { ...x, origImg: source, img: cutoutImg, imgUrl: undefined, isCutout: true, zoom: 1, px: 0, py: 0 }
             : x,
         ),
       );
@@ -719,8 +753,8 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
     try {
       const penutupHandle = igHandle.trim() || slides.find(x => x.type === 'penutup')?.handle || '@akunmedia';
 
-      // Pada APK Android native, Mode 1 (Verbatim) dan Simulasi Lokal berjalan 100% offline di perangkat
-      if (Capacitor.isNativePlatform() && (aiMode === 'verbatim' || useFallback)) {
+      // Mode 1 (Verbatim) dan Simulasi Lokal di Android berjalan 100% langsung di perangkat tanpa bergantung pada stream jaringan
+      if (aiMode === 'verbatim' || (Capacitor.isNativePlatform() && useFallback)) {
         const t0 = Date.now();
         const words = articleText.trim().split(/\s+/).filter(Boolean).length;
         const paras = articleText.trim().split(/\n+/).filter(p => p.trim()).length;
@@ -733,7 +767,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
           ...prev,
           {
             time: '+0.05d',
-            text: `Naskah diterima offline: ${words} kata (${paras} paragraf). Kredit: ${
+            text: `Naskah diterima: ${words} kata (${paras} paragraf). Kredit: ${
               detectedCredits.length > 0 ? detectedCredits.map(c => `${c.role} (${c.name})`).join(', ') : 'tidak ada'
             }.`,
           },
@@ -742,10 +776,10 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
 
         setProgStep('connect');
         setProgPercent(52);
-        setProgMsg(aiMode === 'verbatim' ? 'Memecah paragraf verbatim di perangkat…' : 'Menjalankan perangkum lokal offline…');
+        setProgMsg(aiMode === 'verbatim' ? 'Memecah paragraf verbatim tanpa mengubah kata…' : 'Menjalankan perangkum lokal offline…');
         const plan =
           aiMode === 'verbatim'
-            ? buildVerbatimPlan(articleText, layoutStyle, penutupHandle)
+            ? buildVerbatimPlan(articleText, layoutStyle, penutupHandle, aiSlideCount)
             : buildLocalAiPlan(articleText, aiInstruction, penutupHandle, aiSlideCount, aiWordCount);
 
         setProgPreview({
@@ -845,34 +879,47 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
       let buffer = '';
       let finalResult: Extract<GenerateStreamEvent, { type: 'result' }> | null = null;
 
+      const handleStreamLine = (rawLine: string): Extract<GenerateStreamEvent, { type: 'result' }> | null => {
+        const line = rawLine.trim();
+        if (!line) return null;
+        const ev = JSON.parse(line) as GenerateStreamEvent;
+        if (ev.type === 'progress') {
+          setProgStep(ev.step);
+          setProgPercent(ev.percent);
+          setProgMsg(ev.message);
+          if (ev.preview) setProgPreview(ev.preview);
+          if (ev.log) {
+            const sec = (ev.elapsedMs / 1000).toFixed(2);
+            setProgLogs(prev => [...prev, { time: `+${sec}d`, text: ev.log! }]);
+          }
+          return null;
+        }
+        if (ev.type === 'error') {
+          if (ev.needsKey) setAiNeedsKey(true);
+          const sec = (ev.elapsedMs / 1000).toFixed(2);
+          setProgLogs(prev => [...prev, { time: `+${sec}d`, text: `✗ Gagal: ${ev.error}` }]);
+          throw new Error(ev.error);
+        }
+        return ev;
+      };
+
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          buffer += decoder.decode();
+          for (const tailLine of buffer.split('\n')) {
+            const resEv = handleStreamLine(tailLine);
+            if (resEv) finalResult = resEv;
+          }
+          break;
+        }
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
         buffer = lines.pop() ?? '';
 
         for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line) continue;
-          const ev = JSON.parse(line) as GenerateStreamEvent;
-          if (ev.type === 'progress') {
-            setProgStep(ev.step);
-            setProgPercent(ev.percent);
-            setProgMsg(ev.message);
-            if (ev.preview) setProgPreview(ev.preview);
-            if (ev.log) {
-              const sec = (ev.elapsedMs / 1000).toFixed(2);
-              setProgLogs(prev => [...prev, { time: `+${sec}d`, text: ev.log! }]);
-            }
-          } else if (ev.type === 'error') {
-            if (ev.needsKey) setAiNeedsKey(true);
-            const sec = (ev.elapsedMs / 1000).toFixed(2);
-            setProgLogs(prev => [...prev, { time: `+${sec}d`, text: `✗ Gagal: ${ev.error}` }]);
-            throw new Error(ev.error);
-          } else if (ev.type === 'result') {
-            finalResult = ev;
-          }
+          const resEv = handleStreamLine(rawLine);
+          if (resEv) finalResult = resEv;
         }
       }
 
@@ -1079,9 +1126,11 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
           igHandle,
           slides,
         });
+        const synced = mergeUploadedMediaUrls(slides, saved.slides);
         currentProjectIdRef.current = saved.id;
         currentProjectTitleRef.current = saved.title;
-        lastSavedSigRef.current = buildSnapshotSig(slides, articleText, igHandle, saved.title);
+        lastSavedSigRef.current = buildSnapshotSig(synced, articleText, igHandle, saved.title);
+        setSlides(prev => mergeUploadedMediaUrls(prev, saved.slides));
         setCurrentProjectId(saved.id);
         setCurrentProjectTitle(saved.title);
         setSavedProjects(prev => [saved, ...prev.filter(p => p.id !== saved.id)]);
@@ -1135,10 +1184,12 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
         igHandle,
         slides,
       });
+      const synced = mergeUploadedMediaUrls(slides, saved.slides);
       currentProjectIdRef.current = saved.id;
       currentProjectTitleRef.current = saved.title;
-      lastSavedSigRef.current = buildSnapshotSig(slides, articleText, igHandle, saved.title);
+      lastSavedSigRef.current = buildSnapshotSig(synced, articleText, igHandle, saved.title);
       hasUserEditedRef.current = true;
+      setSlides(prev => mergeUploadedMediaUrls(prev, saved.slides));
       setCurrentProjectId(saved.id);
       setCurrentProjectTitle(saved.title);
       setSavedProjects(prev => [saved, ...prev.filter(p => p.id !== saved.id)]);
@@ -1170,6 +1221,12 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
     setShowProjectsModal(false);
     goStage('editor');
     say(`Proyek "${proj.title}" dibuka`);
+    void hydrateSlideImages(proj.slides).then(hydrated => {
+      if (currentProjectIdRef.current !== proj.id) return;
+      setSlides(hydrated);
+      lastSavedSigRef.current = buildSnapshotSig(hydrated, proj.article_text, handleUsed, proj.title);
+      setRev(r => r + 1);
+    });
   };
 
   const handleDeleteSavedProject = async (proj: SavedProject) => {
@@ -1408,7 +1465,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                   </>
                 ) : isPro ? (
                   <>
-                    <span>✦ <b>Pro Unlimited</b> · Generasi tanpa batas &amp; seluruh 15 template terbuka</span>
+                    <span>✦ <b>Pro Unlimited</b> · Generasi tanpa batas &amp; seluruh {SINGLE_LAYOUT_ITEMS.length} layout terbuka</span>
                     <span className="quota-pill-badge">UNLIMITED</span>
                   </>
                 ) : (
@@ -1483,36 +1540,35 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                     </select>
                   </div>
 
+                  <div className="pill-wrap">
+                    <select
+                      className="pill-select"
+                      value={aiSlideCount}
+                      onChange={e => setAiSlideCount(e.target.value as SlideCountMode)}
+                      aria-label="Target jumlah slide"
+                    >
+                      <option value="auto">Berapa slide?</option>
+                      <option value="2">2 Slide Isi</option>
+                      <option value="3">3 Slide Isi</option>
+                      <option value="4">4 Slide Isi</option>
+                      <option value="5">5 Slide Isi</option>
+                      <option value="6">6 Slide Isi</option>
+                    </select>
+                  </div>
+
                   {aiMode === 'ai' ? (
-                    <>
-                      <div className="pill-wrap">
-                        <select
-                          className="pill-select"
-                          value={aiSlideCount}
-                          onChange={e => setAiSlideCount(e.target.value as SlideCountMode)}
-                          aria-label="Target jumlah slide"
-                        >
-                          <option value="auto">Berapa slide?</option>
-                          <option value="2">2 Slide Isi</option>
-                          <option value="3">3 Slide Isi</option>
-                          <option value="4">4 Slide Isi</option>
-                          <option value="5">5 Slide Isi</option>
-                          <option value="6">6 Slide Isi</option>
-                        </select>
-                      </div>
-                      <div className="pill-wrap">
-                        <select
-                          className="pill-select"
-                          value={aiWordCount}
-                          onChange={e => setAiWordCount(e.target.value as WordCountMode)}
-                          aria-label="Kepadatan kata per slide"
-                        >
-                          <option value="singkat">Singkat (20–30 kata)</option>
-                          <option value="sedang">Sedang (40–50 kata)</option>
-                          <option value="panjang">Panjang (60–80 kata)</option>
-                        </select>
-                      </div>
-                    </>
+                    <div className="pill-wrap">
+                      <select
+                        className="pill-select"
+                        value={aiWordCount}
+                        onChange={e => setAiWordCount(e.target.value as WordCountMode)}
+                        aria-label="Kepadatan kata per slide"
+                      >
+                        <option value="singkat">Singkat (20–30 kata)</option>
+                        <option value="sedang">Sedang (40–50 kata)</option>
+                        <option value="panjang">Panjang (60–80 kata)</option>
+                      </select>
+                    </div>
                   ) : (
                     <div className="pill-wrap">
                       <select
@@ -2028,8 +2084,8 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                     <h2>Gambar{tpl.multiImage ? ' & Kolase' : ''}</h2>
                     {tpl.image && (<>
                       <ImagePicker label={tpl.multiImage ? 'Foto 1 (Atas)' : 'Foto utama'} hint="Klik atau seret foto ke sini" value={s.img}
-                        onFile={im => patch({ img: im, origImg: null, isCutout: false, zoom: 1, px: 0, py: 0 })}
-                        onClear={() => patch({ img: null, origImg: null, isCutout: false, zoom: 1, px: 0, py: 0 })} />
+                        onFile={im => patch({ img: im, imgUrl: undefined, origImg: null, isCutout: false, zoom: 1, px: 0, py: 0 })}
+                        onClear={() => patch({ img: null, imgUrl: undefined, origImg: null, isCutout: false, zoom: 1, px: 0, py: 0 })} />
 
                       {s.img && (
                         <div className="cutout-box">
@@ -2046,7 +2102,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                               <button
                                 type="button"
                                 className="btn small"
-                                onClick={() => patch({ img: s.origImg, isCutout: false, zoom: 1, px: 0, py: 0 })}
+                                onClick={() => patch({ img: s.origImg, imgUrl: undefined, isCutout: false, zoom: 1, px: 0, py: 0 })}
                               >
                                 ↩ Foto Asli
                               </button>
@@ -2069,15 +2125,15 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                             label="Foto 2 (Bawah Kiri)"
                             hint="Foto dokumentasi kiri"
                             value={s.img2}
-                            onFile={im => patch({ img2: im })}
-                            onClear={() => patch({ img2: null })}
+                            onFile={im => patch({ img2: im, img2Url: undefined })}
+                            onClear={() => patch({ img2: null, img2Url: undefined })}
                           />
                           <ImagePicker
                             label="Foto 3 (Bawah Kanan)"
                             hint="Foto dokumentasi kanan"
                             value={s.img3}
-                            onFile={im => patch({ img3: im })}
-                            onClear={() => patch({ img3: null })}
+                            onFile={im => patch({ img3: im, img3Url: undefined })}
+                            onClear={() => patch({ img3: null, img3Url: undefined })}
                           />
                         </div>
                       )}
@@ -2095,8 +2151,8 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                         label="Logo Topik / Kiri Atas (opsional)"
                         hint="Contoh: logo liga, acara, atau rubrik (PNG transparan)"
                         value={s.badgeImg}
-                        onFile={im => patch({ badgeImg: im })}
-                        onClear={() => patch({ badgeImg: null })}
+                        onFile={im => patch({ badgeImg: im, badgeImgUrl: undefined })}
+                        onClear={() => patch({ badgeImg: null, badgeImgUrl: undefined })}
                       />
                     )}
 
@@ -2114,7 +2170,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
 
                     {has('qr') && (
                       <ImagePicker label="Gambar QR" hint="Klik atau seret gambar QR" value={s.qr}
-                        onFile={im => patch({ qr: im })} onClear={() => patch({ qr: null })} />
+                        onFile={im => patch({ qr: im, qrUrl: undefined })} onClear={() => patch({ qr: null, qrUrl: undefined })} />
                     )}
                   </section>
                 )}

@@ -146,7 +146,7 @@ ATURAN 4 — KESESUAIAN PANJANG TEKS DENGAN KANVAS:
   * Pilih template isi yang kapasitasnya cukup untuk panjang teksnya (teks panjang -> "teks" atau "dua-kolom").
 - Improvisasi sederhana saja: susun alur antar-slide mengalir alami (inti berita -> detail/fakta -> kutipan langsung jika ada -> dinamika/respons -> penutup) tanpa mengulang fakta yang sama.`;
 
-const MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'] as const;
+const MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'] as const;
 
 const cleanBreak = (str: string) => str.replace(/<br\s*\/?>/gi, '\n').trim();
 
@@ -532,7 +532,7 @@ export async function POST(req: Request) {
                 log: `Mode 1 (Verbatim 100%) aktif — gaya distribusi template: ${layoutStyle}.`,
               });
 
-              const plan = buildVerbatimPlan(prompt, layoutStyle, handle);
+              const plan = buildVerbatimPlan(prompt, layoutStyle, handle, slideCount);
               await new Promise(r => setTimeout(r, 120));
 
               send({
@@ -664,7 +664,7 @@ export async function POST(req: Request) {
     if (mode === 'verbatim') {
       return NextResponse.json(
         {
-          plan: buildVerbatimPlan(prompt, layoutStyle, handle),
+          plan: buildVerbatimPlan(prompt, layoutStyle, handle, slideCount),
           source: 'verbatim',
         },
         { headers: CORS_HEADERS },
