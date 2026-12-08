@@ -17,7 +17,6 @@ import {
   SAMPLE_NEWS_ARTICLE,
   SlideCountMode,
   StreamPreviewState,
-  VerbatimLayoutStyle,
   WordCountMode,
   buildLocalAiPlan,
   buildVerbatimPlan,
@@ -231,7 +230,6 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
   const [aiSlideCount, setAiSlideCount] = useState<SlideCountMode>('auto');
   const [aiWordCount, setAiWordCount] = useState<WordCountMode>('sedang');
   const [aiInstruction, setAiInstruction] = useState('');
-  const [layoutStyle, setLayoutStyle] = useState<VerbatimLayoutStyle>('varied');
   const [igHandle, setIgHandle] = useState('@akunmedia');
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState('');
@@ -779,7 +777,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
         setProgMsg(aiMode === 'verbatim' ? 'Memecah paragraf verbatim tanpa mengubah kata…' : 'Menjalankan perangkum lokal offline…');
         const plan =
           aiMode === 'verbatim'
-            ? buildVerbatimPlan(articleText, layoutStyle, penutupHandle, aiSlideCount)
+            ? buildVerbatimPlan(articleText, 'varied', penutupHandle, aiSlideCount)
             : buildLocalAiPlan(articleText, aiInstruction, penutupHandle, aiSlideCount, aiWordCount);
 
         setProgPreview({
@@ -859,7 +857,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
           wordCount: aiWordCount,
           context: aiInstruction,
           instruction: aiInstruction,
-          layoutStyle,
+          layoutStyle: 'varied',
           handle: penutupHandle,
           useFallback,
           stream: true,
@@ -1556,7 +1554,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                     </select>
                   </div>
 
-                  {aiMode === 'ai' ? (
+                  {aiMode === 'ai' && (
                     <div className="pill-wrap">
                       <select
                         className="pill-select"
@@ -1567,18 +1565,6 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                         <option value="singkat">Singkat (20–30 kata)</option>
                         <option value="sedang">Sedang (40–50 kata)</option>
                         <option value="panjang">Panjang (60–80 kata)</option>
-                      </select>
-                    </div>
-                  ) : (
-                    <div className="pill-wrap">
-                      <select
-                        className="pill-select"
-                        value={layoutStyle}
-                        onChange={e => setLayoutStyle(e.target.value as VerbatimLayoutStyle)}
-                        aria-label="Gaya auto-layout"
-                      >
-                        <option value="varied">Variasi Semua Layout</option>
-                        <option value="text-focused">Fokus Teks Penuh</option>
                       </select>
                     </div>
                   )}
