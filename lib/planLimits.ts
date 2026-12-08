@@ -4,14 +4,14 @@ import { PageType, Slide } from './types';
 export const FREE_MAX_GENERATIONS = 3;
 
 export const FREE_BUNDLE_IDS = new Set([
-  'bundle-layar-malam',
-  'bundle-bersih-minimalis',
+  'bundle-modern-gradient',
+  'bundle-formal-news',
 ]);
 
 export const FREE_TEMPLATES: Record<PageType, string[]> = {
-  cover: ['foto-bawah', 'blok-warna'],
-  isi: ['foto-atas', 'teks'],
-  penutup: ['qr-tengah', 'minimal'],
+  cover: ['foto-bawah', 'formal-cover', 'blok-warna'],
+  isi: ['foto-atas', 'foto-bawah-fade', 'redaksi-asimetris', 'teks'],
+  penutup: ['qr-tengah', 'cta-foto', 'minimal', 'banner'],
 };
 
 export function isProUser(profile: UserProfile | null): boolean {

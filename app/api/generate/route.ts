@@ -34,17 +34,17 @@ function getMediaSchema(slideCount: SlideCountMode, wordCount: WordCountMode) {
     wordCountInstruction =
       'Tiap slide (elemen) WAJIB berisi sekitar 20-30 kata (1-2 kalimat, maks 200 karakter). Ringkas dan langsung pada inti.';
     templateFitRule =
-      'Semua template isi berita boleh dipakai (foto-atas, foto-bawah, panel, teks, dua-kolom, atau kutipan khusus ucapan langsung).';
+      'Semua template isi berita boleh dipakai (foto-bawah-fade, berita-penuh, redaksi-asimetris, foto-atas, foto-bawah, panel, teks, dua-kolom, atau kutipan khusus ucapan langsung).';
   } else if (wordCount === 'sedang') {
     wordCountInstruction =
       'Tiap slide (elemen) WAJIB berisi sekitar 35-48 kata (2-3 kalimat, maks 280 karakter; khusus kutipan maks 30 kata / 190 karakter). Nyaman dibaca dan muat tanpa terpotong.';
     templateFitRule =
-      'Gunakan foto-atas, panel, teks, atau dua-kolom (hindari foto-bawah jika lebih dari 30 kata). Gunakan kutipan HANYA untuk ucapan langsung narasumber (maks 30 kata).';
+      'Gunakan foto-bawah-fade, redaksi-asimetris, foto-atas, panel, teks, atau dua-kolom (hindari foto-bawah jika lebih dari 30 kata). Gunakan kutipan HANYA untuk ucapan langsung narasumber (maks 30 kata).';
   } else {
     wordCountInstruction =
       'Tiap slide (elemen) berisi sekitar 55-75 kata (1 paragraf padat, maks 460 karakter; khusus kutipan maks 30 kata / 190 karakter).';
     templateFitRule =
-      'KARENA TEKS PANJANG, WAJIB gunakan template "teks" atau "dua-kolom" untuk slide paragraf (jangan pakai foto-atas/foto-bawah/panel yang ruang teksnya sempit, kecuali "kutipan" pendek maks 30 kata).';
+      'KARENA TEKS PANJANG, WAJIB gunakan template "berita-penuh", "teks", atau "dua-kolom" untuk slide paragraf (jangan pakai foto-atas/foto-bawah/panel yang ruang teksnya sempit, kecuali "kutipan" pendek maks 30 kata).';
   }
 
   return z.object({
@@ -57,7 +57,7 @@ function getMediaSchema(slideCount: SlideCountMode, wordCount: WordCountMode) {
         'Judul berita tajam & informatif, maksimal 7 kata (maks 65 karakter) agar muat sempurna tanpa terpotong. Gunakan \\n untuk pindah baris (tanpa tag HTML). HURUF KAPITAL SEMUA.',
       ),
     coverTemplate: z
-      .enum(['foto-bawah', 'foto-tengah', 'blok-warna', 'bingkai', 'poster'])
+      .enum(['foto-bawah', 'formal-cover', 'kolase-tiga', 'arena-sport', 'foto-tengah', 'blok-warna', 'bingkai', 'poster'])
       .describe('Pilihan template layout cover yang paling cocok.'),
     credits: z
       .array(
@@ -85,7 +85,19 @@ function getMediaSchema(slideCount: SlideCountMode, wordCount: WordCountMode) {
               `Isi slide. ${wordCountInstruction} KHUSUS jika template="kutipan", isi HANYA kalimat ucapan langsung narasumber (tanpa tanda kutip pembuka/penutup dan tanpa kata "ujar/kata ...").`,
             ),
           template: z
-            .enum(['foto-atas', 'teks', 'foto-bawah', 'panel', 'kutipan', 'dua-kolom'])
+            .enum([
+              'foto-bawah-fade',
+              'berita-penuh',
+              'redaksi-asimetris',
+              'santai-foto',
+              'kutipan',
+              'arena-isi',
+              'foto-atas',
+              'foto-bawah',
+              'panel',
+              'teks',
+              'dua-kolom',
+            ])
             .describe(
               `${templateFitRule} PENTING: template "kutipan" HANYA untuk ucapan langsung narasumber (bukan kalimat tidak langsung/mention dan bukan judul tema).`,
             ),

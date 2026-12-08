@@ -24,10 +24,14 @@ import {
   extractArticleCredits,
   planToSlides,
 } from '@/lib/autoLayout';
-import { ActiveTemplatePreset, applyPresetToSlides } from '@/lib/templateCatalog';
+import { ActiveTemplatePreset, CAROUSEL_BUNDLES, SINGLE_LAYOUT_ITEMS, applyPresetToSlides } from '@/lib/templateCatalog';
+import { serializeSlides } from '@/lib/slideSerializer';
+import { clearEditorProgress, loadEditorProgress, saveEditorProgress, saveEditorProgressSync } from '@/lib/draftStore';
+import { removeImageBackground } from '@/lib/cutout';
 import {
   FREE_MAX_GENERATIONS,
   enforceFreePlanSlides,
+  isBundlePro,
   isProUser,
   isTemplatePro,
 } from '@/lib/planLimits';
@@ -42,6 +46,14 @@ import AuthModal from './AuthModal';
 import AccountView from './AccountView';
 
 export type AppStage = 'chatbox' | 'editor' | 'template' | 'paket' | 'blog' | 'akun';
+
+type AutoSaveState = 'idle' | 'pending' | 'saving' | 'saved' | 'local' | 'error';
+
+const buildSnapshotSig = (sl: Slide[], art: string, handle: string, title: string) =>
+  JSON.stringify({ s: serializeSlides(sl), a: art, h: handle, t: title });
+
+const formatTimeHHMM = (d = new Date()) =>
+  `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 
 const DEFAULT_MOBILE_API_BASE = 'https://articall-silk.vercel.app';
 
@@ -163,7 +175,11 @@ function TrashIcon() {
   );
 }
 
-const initial = (): Slide[] => [newSlide('cover'), newSlide('isi'), newSlide('penutup')];
+const initial = (): Slide[] => [
+  newSlide('cover', { palette: 'maroon', template: 'foto-bawah', titleItalic: true, logoPos: 'bl' }),
+  newSlide('isi', { palette: 'maroon', template: 'foto-bawah-fade' }),
+  newSlide('penutup', { palette: 'maroon', template: 'cta-foto' }),
+];
 
 export default function Editor({ initialStage = 'chatbox' }: { initialStage?: AppStage } = {}) {
   const [slides, setSlides] = useState<Slide[]>(initial);
@@ -228,6 +244,11 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
   const [savingProject, setSavingProject] = useState(false);
   const [usedGenerations, setUsedGenerations] = useState(0);
   const [upgradeReason, setUpgradeReason] = useState<string | null>(null);
+  const [cutoutBusy, setCutoutBusy] = useState(false);
+  const [cutoutStatus, setCutoutStatus] = useState('');
+  const [autoSaveState, setAutoSaveState] = useState<AutoSaveState>('idle');
+  const [lastSavedAt, setLastSavedAt] = useState('');
+  const [hasManualDraft, setHasManualDraft] = useState(false);
 
   const isPro = isProUser(profile);
   const remainingGens = Math.max(0, FREE_MAX_GENERATIONS - usedGenerations);
@@ -349,6 +370,75 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
   const rafRef = useRef<number | null>(null);
   const pendingColorRef = useRef<{ idx: number; patch: Partial<CustomPaletteColors> } | null>(null);
   const genAbortRef = useRef<AbortController | null>(null);
+  const lastSavedSigRef = useRef<string>('');
+  const hasUserEditedRef = useRef(false);
+  const autoSavingRef = useRef(false);
+  const currentProjectIdRef = useRef<string | null>(null);
+  const currentProjectTitleRef = useRef<string>('');
+  const draftHydratedRef = useRef(false);
+  const latestProgressRef = useRef({
+    slides,
+    brand,
+    cur,
+    articleText,
+    igHandle,
+    currentProjectId,
+    currentProjectTitle,
+  });
+  latestProgressRef.current = {
+    slides,
+    brand,
+    cur,
+    articleText,
+    igHandle,
+    currentProjectId,
+    currentProjectTitle,
+  };
+
+  useEffect(() => {
+    currentProjectIdRef.current = currentProjectId;
+    currentProjectTitleRef.current = currentProjectTitle;
+  }, [currentProjectId, currentProjectTitle]);
+
+  // Pulihkan progres Mode Edit Manual (termasuk foto, AI Cutout, logo, QR, & slide aktif) di semua rute
+  useEffect(() => {
+    let active = true;
+    loadEditorProgress()
+      .then(restored => {
+        if (!active || !restored || currentProjectIdRef.current || hasUserEditedRef.current) return;
+        setSlides(restored.slides);
+        setBrand(restored.brand);
+        setCur(restored.cur);
+        setArticleText(restored.articleText);
+        if (restored.igHandle) setIgHandle(restored.igHandle);
+        setCurrentProjectId(restored.currentProjectId);
+        setCurrentProjectTitle(restored.currentProjectTitle);
+        currentProjectIdRef.current = restored.currentProjectId;
+        currentProjectTitleRef.current = restored.currentProjectTitle;
+        if (restored.currentProjectId) {
+          lastSavedSigRef.current = buildSnapshotSig(
+            restored.slides,
+            restored.articleText,
+            restored.igHandle,
+            restored.currentProjectTitle,
+          );
+        }
+        hasUserEditedRef.current = true;
+        setHasManualDraft(true);
+        setLastSavedAt(formatTimeHHMM(new Date(restored.updatedAt)));
+        setAutoSaveState(restored.currentProjectId ? 'saved' : 'local');
+        setRev(r => r + 1);
+      })
+      .catch(() => {
+        // Abaikan error membaca progres
+      })
+      .finally(() => {
+        if (active) draftHydratedRef.current = true;
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const s = slides[cur];
   const tpl = getTemplate(s.type, s.template);
@@ -356,7 +446,8 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
   const curPal = getPalette(s.palette, s.custom);
   const mixedFonts = !(s.titleFont === s.bodyFont && s.titleFont === s.metaFont);
 
-  const patch = useCallback((p: Partial<Slide>) =>
+  const patch = useCallback((p: Partial<Slide>) => {
+    hasUserEditedRef.current = true;
     setSlides(a => a.map((x, i) => {
       if (i !== cur) return x;
       const curFields = x.byType[x.type];
@@ -368,8 +459,12 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
         handle: p.handle ?? curFields.handle,
       };
       return { ...x, ...p, byType: { ...x.byType, [x.type]: nextFields } };
-    })), [cur]);
-  const patchBrand = (p: Partial<Brand>) => setBrand(b => ({ ...b, ...p }));
+    }));
+  }, [cur]);
+  const patchBrand = (p: Partial<Brand>) => {
+    hasUserEditedRef.current = true;
+    setBrand(b => ({ ...b, ...p }));
+  };
   const say = useCallback((m: string) => { setToast(m); setTimeout(() => setToast(''), 2800); }, []);
 
   const setCustomColor = (patchColors: Partial<CustomPaletteColors>, immediate = false) => {
@@ -382,6 +477,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
       const item = pendingColorRef.current;
       pendingColorRef.current = null;
       if (!item) return;
+      hasUserEditedRef.current = true;
       setSlides(prev => {
         const sl = prev[item.idx];
         if (!sl) return prev;
@@ -456,6 +552,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
 
   const changeType = (type: PageType) => {
     if (s.type === type) return;
+    hasUserEditedRef.current = true;
     setSlides(a => a.map((x, i) => {
       if (i !== cur) return x;
       const savedCurrent: SlideTypeFields = {
@@ -528,13 +625,42 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
   const move = (d: number) => {
     const j = cur + d;
     if (j < 0 || j >= slides.length) return;
+    hasUserEditedRef.current = true;
     setSlides(a => { const b = [...a]; [b[cur], b[j]] = [b[j], b[cur]]; return b; });
     setCur(j);
   };
   const add = () => {
     const insertAt = s.type === 'penutup' ? cur : cur + 1;
+    hasUserEditedRef.current = true;
     setSlides(a => [...a.slice(0, insertAt), newSlide('isi', { logoPos: s.logoPos }), ...a.slice(insertAt)]);
     setCur(insertAt);
+  };
+
+  const handleRunCutout = async () => {
+    const source = s.origImg || s.img;
+    if (!source || cutoutBusy) return;
+    const targetSlideId = s.id;
+    setCutoutBusy(true);
+    setCutoutStatus('Menyiapkan AI Cutout…');
+    try {
+      const cutoutImg = await removeImageBackground(source, (label, pct) => {
+        setCutoutStatus(`${label} ${pct}%`);
+      });
+      hasUserEditedRef.current = true;
+      setSlides(a =>
+        a.map(x =>
+          x.id === targetSlideId
+            ? { ...x, origImg: source, img: cutoutImg, isCutout: true, zoom: 1, px: 0, py: 0 }
+            : x,
+        ),
+      );
+      say('Background berhasil dihapus (Mode Cutout aktif)!');
+    } catch (err) {
+      say(err instanceof Error ? err.message : 'Gagal menjalankan AI Cutout pada foto.');
+    } finally {
+      setCutoutBusy(false);
+      setCutoutStatus('');
+    }
   };
   const dup = () => {
     const src = slides[cur];
@@ -549,11 +675,13 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
         penutup: { ...src.byType.penutup },
       },
     };
+    hasUserEditedRef.current = true;
     setSlides(a => [...a.slice(0, cur + 1), cloned, ...a.slice(cur + 1)]);
     setCur(cur + 1);
   };
   const del = () => {
     if (slides.length < 2) return;
+    hasUserEditedRef.current = true;
     setSlides(a => a.filter((_, i) => i !== cur)); setCur(Math.max(0, cur - 1));
   };
   const run = async (fn: () => Promise<void>, ok: string) => {
@@ -667,11 +795,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
         }
 
         await new Promise(r => setTimeout(r, 380));
-        setSlides(nextSlides);
-        setCurrentProjectId(null);
-        setCurrentProjectTitle(plan.cover.title.replace(/\n/g, ' ').slice(0, 60));
-        setCur(0);
-        goStage('editor');
+        await commitGeneratedSlides(nextSlides, plan.cover.title, penutupHandle);
         say(`${nextSlides.length} halaman selesai di-layout offline (${durationSec}d)`);
         return;
       }
@@ -785,11 +909,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
       // Jeda singkat di 100% agar user/audiens melihat status tuntas sebelum pindah ke editor
       await new Promise(r => setTimeout(r, 450));
 
-      setSlides(nextSlides);
-      setCurrentProjectId(null);
-      setCurrentProjectTitle(finalResult.plan.cover.title.replace(/\n/g, ' ').slice(0, 60));
-      setCur(0);
-      goStage('editor');
+      await commitGeneratedSlides(nextSlides, finalResult.plan.cover.title, penutupHandle);
       say(
         finalResult.source === 'fallback'
           ? `${nextSlides.length} halaman dibuat (${durationSec}d · simulasi lokal)`
@@ -827,6 +947,156 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
     }
   };
 
+  const handleNewManualProject = () => {
+    if (hasUserEditedRef.current && !confirm('Mulai draf editor baru dari awal? Progres lokal saat ini akan diganti kanvas kosong.')) {
+      return;
+    }
+    const fresh = initial();
+    setSlides(fresh);
+    setCur(0);
+    setCurrentProjectId(null);
+    setCurrentProjectTitle('');
+    currentProjectIdRef.current = null;
+    currentProjectTitleRef.current = '';
+    lastSavedSigRef.current = '';
+    hasUserEditedRef.current = false;
+    setHasManualDraft(false);
+    setAutoSaveState('idle');
+    setLastSavedAt('');
+    void clearEditorProgress();
+    say('Kanvas editor baru siap digunakan');
+  };
+
+  const commitGeneratedSlides = async (nextSlides: Slide[], rawTitle: string, handleUsed: string) => {
+    const autoTitle = rawTitle.replace(/\n/g, ' ').trim().slice(0, 60) || 'Carousel Berita Baru';
+    setSlides(nextSlides);
+    setCurrentProjectId(null);
+    setCurrentProjectTitle(autoTitle);
+    currentProjectIdRef.current = null;
+    currentProjectTitleRef.current = autoTitle;
+    setCur(0);
+    hasUserEditedRef.current = true;
+    setHasManualDraft(true);
+    goStage('editor');
+
+    if (authUser) {
+      try {
+        setAutoSaveState('saving');
+        const saved = await saveProject({
+          id: null,
+          userId: authUser.id,
+          title: autoTitle,
+          articleText,
+          igHandle: handleUsed,
+          slides: nextSlides,
+        });
+        currentProjectIdRef.current = saved.id;
+        currentProjectTitleRef.current = saved.title;
+        lastSavedSigRef.current = buildSnapshotSig(nextSlides, articleText, handleUsed, saved.title);
+        setCurrentProjectId(saved.id);
+        setCurrentProjectTitle(saved.title);
+        setSavedProjects(prev => [saved, ...prev.filter(p => p.id !== saved.id)]);
+        setAutoSaveState('saved');
+        setLastSavedAt(formatTimeHHMM(new Date(saved.updated_at)));
+      } catch {
+        setAutoSaveState('error');
+      }
+    }
+  };
+
+  // Simpan progres Mode Edit Manual otomatis (IndexedDB foto/cutout/logo + localStorage cadangan)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !draftHydratedRef.current) return;
+    if (stage !== 'editor' || !hasUserEditedRef.current) return;
+    const localTimer = window.setTimeout(() => {
+      void saveEditorProgress({
+        slides,
+        brand,
+        cur,
+        articleText,
+        igHandle,
+        currentProjectId,
+        currentProjectTitle,
+        updatedAt: Date.now(),
+      })
+        .then(() => {
+          setHasManualDraft(true);
+          if (!authUser) {
+            setAutoSaveState('local');
+            setLastSavedAt(formatTimeHHMM());
+          }
+        })
+        .catch(() => {
+          // Abaikan error penulisan browser
+        });
+    }, 450);
+    return () => window.clearTimeout(localTimer);
+  }, [stage, slides, brand, cur, articleText, igHandle, currentProjectId, currentProjectTitle, authUser]);
+
+  // Flush sinkron saat tab ditutup / pindah aplikasi agar progres edit manual tetap aman
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const flushNow = () => {
+      if (stage !== 'editor' || !hasUserEditedRef.current) return;
+      saveEditorProgressSync({
+        ...latestProgressRef.current,
+        updatedAt: Date.now(),
+      });
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    };
+    window.addEventListener('pagehide', flushNow);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('pagehide', flushNow);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [stage]);
+
+  useEffect(() => {
+    if (!authUser || stage !== 'editor' || savingProject || aiBusy) return;
+    if (!currentProjectId && !hasUserEditedRef.current) return;
+
+    const sig = buildSnapshotSig(slides, articleText, igHandle, currentProjectTitle);
+    if (sig === lastSavedSigRef.current) return;
+
+    setAutoSaveState('pending');
+    const timer = window.setTimeout(async () => {
+      if (autoSavingRef.current) return;
+      autoSavingRef.current = true;
+      setAutoSaveState('saving');
+      try {
+        const effectiveTitle =
+          currentProjectTitleRef.current.trim() ||
+          slides[0]?.title?.replace(/\n/g, ' ').trim().slice(0, 60) ||
+          'Carousel Tanpa Judul';
+        const saved = await saveProject({
+          id: currentProjectIdRef.current,
+          userId: authUser.id,
+          title: effectiveTitle,
+          articleText,
+          igHandle,
+          slides,
+        });
+        currentProjectIdRef.current = saved.id;
+        currentProjectTitleRef.current = saved.title;
+        lastSavedSigRef.current = buildSnapshotSig(slides, articleText, igHandle, saved.title);
+        setCurrentProjectId(saved.id);
+        setCurrentProjectTitle(saved.title);
+        setSavedProjects(prev => [saved, ...prev.filter(p => p.id !== saved.id)]);
+        setAutoSaveState('saved');
+        setLastSavedAt(formatTimeHHMM(new Date(saved.updated_at)));
+      } catch {
+        setAutoSaveState('error');
+      } finally {
+        autoSavingRef.current = false;
+      }
+    }, 2200);
+
+    return () => window.clearTimeout(timer);
+  }, [authUser, stage, slides, articleText, igHandle, currentProjectId, currentProjectTitle, savingProject, aiBusy]);
+
   const openAuthModal = (reason?: string) => {
     setAuthReason(reason);
     setShowAuthModal(true);
@@ -837,6 +1107,8 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
     if (sb) await sb.auth.signOut();
     setAuthUser(null);
     setProfile(null);
+    lastSavedSigRef.current = '';
+    setAutoSaveState(hasUserEditedRef.current ? 'local' : 'idle');
     say('Anda telah keluar dari akun');
   };
 
@@ -863,9 +1135,15 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
         igHandle,
         slides,
       });
+      currentProjectIdRef.current = saved.id;
+      currentProjectTitleRef.current = saved.title;
+      lastSavedSigRef.current = buildSnapshotSig(slides, articleText, igHandle, saved.title);
+      hasUserEditedRef.current = true;
       setCurrentProjectId(saved.id);
       setCurrentProjectTitle(saved.title);
       setSavedProjects(prev => [saved, ...prev.filter(p => p.id !== saved.id)]);
+      setAutoSaveState('saved');
+      setLastSavedAt(formatTimeHHMM(new Date(saved.updated_at)));
       setShowSaveModal(false);
       say(`Proyek "${saved.title}" tersimpan di Supabase!`);
     } catch (err) {
@@ -876,11 +1154,18 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
   };
 
   const openSavedProject = (proj: SavedProject) => {
+    const handleUsed = proj.ig_handle || igHandle;
     setSlides(proj.slides);
     setArticleText(proj.article_text);
     if (proj.ig_handle) setIgHandle(proj.ig_handle);
+    currentProjectIdRef.current = proj.id;
+    currentProjectTitleRef.current = proj.title;
+    lastSavedSigRef.current = buildSnapshotSig(proj.slides, proj.article_text, handleUsed, proj.title);
+    hasUserEditedRef.current = false;
     setCurrentProjectId(proj.id);
     setCurrentProjectTitle(proj.title);
+    setAutoSaveState('saved');
+    setLastSavedAt(formatTimeHHMM(new Date(proj.updated_at)));
     setCur(0);
     setShowProjectsModal(false);
     goStage('editor');
@@ -893,8 +1178,14 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
       await deleteProject(proj.id);
       setSavedProjects(prev => prev.filter(p => p.id !== proj.id));
       if (currentProjectId === proj.id) {
+        currentProjectIdRef.current = null;
+        currentProjectTitleRef.current = '';
+        lastSavedSigRef.current = '';
+        hasUserEditedRef.current = false;
         setCurrentProjectId(null);
         setCurrentProjectTitle('');
+        setAutoSaveState('idle');
+        setLastSavedAt('');
       }
       say(`Proyek "${proj.title}" dihapus`);
     } catch (err) {
@@ -964,8 +1255,13 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                   📂 Proyek{savedProjects.length > 0 ? ` (${savedProjects.length})` : ''}
                 </button>
               )}
-              <button type="button" className="btn ghost-pill" onClick={() => goStage('editor')}>
-                Editor Manual →
+              <button
+                type="button"
+                className="btn ghost-pill"
+                onClick={() => goStage('editor')}
+                title={hasManualDraft ? 'Lanjutkan progres edit manual terakhir Anda' : 'Buka editor kanvas manual'}
+              >
+                {hasManualDraft ? 'Lanjutkan Editor →' : 'Editor Manual →'}
               </button>
             </>
           ) : stage === 'editor' ? (
@@ -990,7 +1286,40 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                   📂 Proyek{savedProjects.length > 0 ? ` (${savedProjects.length})` : ''}
                 </button>
               )}
-              <button type="button" className="btn ghost-pill" onClick={handleOpenSaveModal} title="Simpan proyek ke akun Supabase">
+              {autoSaveState !== 'idle' && (
+                <button
+                  type="button"
+                  className={`autosave-pill is-${autoSaveState}`}
+                  onClick={() => {
+                    if (autoSaveState === 'local') {
+                      openAuthModal('Masuk ke akun agar draf lokal ini otomatis tersimpan ke cloud Supabase (Unlimited).');
+                    } else if (autoSaveState === 'error') {
+                      handleOpenSaveModal();
+                    }
+                  }}
+                  title={
+                    autoSaveState === 'local'
+                      ? 'Draf tersimpan di perangkat ini. Masuk akun untuk sinkronisasi cloud otomatis.'
+                      : 'Status penyimpanan otomatis cloud (Unlimited)'
+                  }
+                >
+                  {autoSaveState === 'saving'
+                    ? '⏳ Menyimpan…'
+                    : autoSaveState === 'pending'
+                      ? '● Mengedit…'
+                      : autoSaveState === 'saved'
+                        ? `✓ Tersimpan${lastSavedAt ? ` · ${lastSavedAt}` : ''}`
+                        : autoSaveState === 'local'
+                          ? '💾 Draf lokal'
+                          : '⚠ Gagal simpan'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn ghost-pill"
+                onClick={handleOpenSaveModal}
+                title="Ubah judul atau simpan sebagai proyek baru (Auto-save cloud aktif · Unlimited)"
+              >
                 💾 {currentProjectId ? 'Perbarui' : 'Simpan'}
               </button>
               <button type="button" className="btn ghost-pill" onClick={() => goStage('chatbox')}>
@@ -1197,6 +1526,42 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                       </select>
                     </div>
                   )}
+
+                  <div className="pill-wrap">
+                    <select
+                      className="pill-select"
+                      value={activePreset?.id ?? ''}
+                      onChange={e => {
+                        const id = e.target.value;
+                        if (!id) {
+                          setActivePreset(null);
+                          return;
+                        }
+                        const found = CAROUSEL_BUNDLES.find(b => b.id === id);
+                        if (!found) return;
+                        if (!isPro && isBundlePro(found.id)) {
+                          setUpgradeReason(`Paket tema "${found.name}" tersedia khusus untuk pengguna Pro Unlimited.`);
+                          return;
+                        }
+                        setActivePreset(found.preset);
+                        say(`Gaya template "${found.name}" dipilih`);
+                      }}
+                      aria-label="Pilih gaya template carousel"
+                    >
+                      <option value="">Gaya: Otomatis (Modern Gradient)</option>
+                      {activePreset && !CAROUSEL_BUNDLES.some(b => b.id === activePreset.id) && (
+                        <option value={activePreset.id}>Gaya: {activePreset.name}</option>
+                      )}
+                      {CAROUSEL_BUNDLES.map(b => {
+                        const locked = !isPro && isBundlePro(b.id);
+                        return (
+                          <option key={b.id} value={b.id}>
+                            Gaya: {b.name}{locked ? ' (PRO)' : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
                 </div>
 
                 <button
@@ -1405,8 +1770,16 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
             say(`Preset "${preset.name}" dipilih untuk artikel Anda`);
           }}
           onEditDirectly={(nextSlides, startIdx = 0) => {
+            hasUserEditedRef.current = true;
+            setHasManualDraft(true);
+            setCurrentProjectId(null);
+            setCurrentProjectTitle('');
+            currentProjectIdRef.current = null;
+            currentProjectTitleRef.current = '';
+            lastSavedSigRef.current = '';
             setSlides(nextSlides);
             setCur(startIdx);
+            setAutoSaveState('local');
             goStage('editor');
             say('Template dimuat ke Editor');
           }}
@@ -1496,6 +1869,14 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
               >
                 Geser →
               </button>
+              <button
+                type="button"
+                className="sbtn ghost"
+                onClick={handleNewManualProject}
+                title="Mulai draf editor baru dari awal"
+              >
+                Baru
+              </button>
             </div>
 
             <ol className="strip">
@@ -1534,6 +1915,36 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                 <button type="button" className="ai-banner" onClick={() => goStage('chatbox')}>
                   ← Ganti / Proses Artikel Baru <b>Buka Chatbox →</b>
                 </button>
+                <section>
+                  <h2>Paket Tema (3 Gaya)</h2>
+                  <div className="bundle-quick-row">
+                    {CAROUSEL_BUNDLES.map(b => {
+                      const locked = !isPro && isBundlePro(b.id);
+                      const isOn = activePreset?.id === b.id;
+                      return (
+                        <button
+                          key={b.id}
+                          type="button"
+                          className={`bundle-quick-btn${isOn ? ' on' : ''}${locked ? ' locked' : ''}`}
+                          onClick={() => {
+                            if (locked) {
+                              setUpgradeReason(`Paket tema "${b.name}" tersedia khusus untuk pengguna Pro Unlimited.`);
+                              return;
+                            }
+                            hasUserEditedRef.current = true;
+                            setActivePreset(b.preset);
+                            setSlides(prev => applyPresetToSlides(prev, b.preset));
+                            say(`Paket tema "${b.name}" diterapkan ke seluruh slide!`);
+                          }}
+                          title={b.subtitle}
+                        >
+                          <span>{b.name}</span>
+                          {locked && <em className="tpl-pro-tag">🔒 PRO</em>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
                 <section>
                   <h2>Jenis halaman</h2>
                   <div className="seg">
@@ -1612,13 +2023,65 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                   </section>
                 )}
 
-                {(tpl.image || has('qr')) && (
+                {(tpl.image || has('qr') || has('photoCredit') || tpl.hasBadgeImg) && (
                   <section>
-                    <h2>Gambar</h2>
+                    <h2>Gambar{tpl.multiImage ? ' & Kolase' : ''}</h2>
                     {tpl.image && (<>
-                      <ImagePicker label="Foto" hint="Klik atau seret foto ke sini" value={s.img}
-                        onFile={im => patch({ img: im, zoom: 1, px: 0, py: 0 })}
-                        onClear={() => patch({ img: null, zoom: 1, px: 0, py: 0 })} />
+                      <ImagePicker label={tpl.multiImage ? 'Foto 1 (Atas)' : 'Foto utama'} hint="Klik atau seret foto ke sini" value={s.img}
+                        onFile={im => patch({ img: im, origImg: null, isCutout: false, zoom: 1, px: 0, py: 0 })}
+                        onClear={() => patch({ img: null, origImg: null, isCutout: false, zoom: 1, px: 0, py: 0 })} />
+
+                      {s.img && (
+                        <div className="cutout-box">
+                          <div className="cutout-actions">
+                            <button
+                              type="button"
+                              className="btn small primary"
+                              disabled={cutoutBusy}
+                              onClick={handleRunCutout}
+                            >
+                              {cutoutBusy ? cutoutStatus || 'Memproses AI…' : '✂️ Hapus Background (AI Cutout)'}
+                            </button>
+                            {s.origImg && !cutoutBusy && (
+                              <button
+                                type="button"
+                                className="btn small"
+                                onClick={() => patch({ img: s.origImg, isCutout: false, zoom: 1, px: 0, py: 0 })}
+                              >
+                                ↩ Foto Asli
+                              </button>
+                            )}
+                          </div>
+                          <label className="check" style={{ marginTop: 8, marginBottom: 0 }}>
+                            <input
+                              type="checkbox"
+                              checked={s.isCutout}
+                              onChange={e => patch({ isCutout: e.target.checked })}
+                            />
+                            Mode subjek cutout (tanpa crop)
+                          </label>
+                        </div>
+                      )}
+
+                      {tpl.multiImage === 3 && (
+                        <div className="multi-img-grid">
+                          <ImagePicker
+                            label="Foto 2 (Bawah Kiri)"
+                            hint="Foto dokumentasi kiri"
+                            value={s.img2}
+                            onFile={im => patch({ img2: im })}
+                            onClear={() => patch({ img2: null })}
+                          />
+                          <ImagePicker
+                            label="Foto 3 (Bawah Kanan)"
+                            hint="Foto dokumentasi kanan"
+                            value={s.img3}
+                            onFile={im => patch({ img3: im })}
+                            onClear={() => patch({ img3: null })}
+                          />
+                        </div>
+                      )}
+
                       {s.img && (<>
                         <Range label="Zoom" value={s.zoom} min={1} max={3} step={0.01} suffix="×" onChange={v => patch({ zoom: v })} />
                         <Range label="Geser kiri–kanan" value={s.px} min={-100} max={100} onChange={v => patch({ px: v })} />
@@ -1626,6 +2089,29 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                         <button type="button" className="btn small" onClick={() => patch({ zoom: 1, px: 0, py: 0 })}>Reset posisi foto</button>
                       </>)}
                     </>)}
+
+                    {tpl.hasBadgeImg && (
+                      <ImagePicker
+                        label="Logo Topik / Kiri Atas (opsional)"
+                        hint="Contoh: logo liga, acara, atau rubrik (PNG transparan)"
+                        value={s.badgeImg}
+                        onFile={im => patch({ badgeImg: im })}
+                        onClear={() => patch({ badgeImg: null })}
+                      />
+                    )}
+
+                    {has('photoCredit') && (
+                      <label className="f" style={{ marginTop: 10 }}>
+                        <span className="field-label">Kredit foto (vertikal 90°)</span>
+                        <input
+                          type="text"
+                          value={s.photoCredit}
+                          placeholder="mis. Dok. Redaksi / Nama Fotografer"
+                          onChange={e => patch({ photoCredit: e.target.value })}
+                        />
+                      </label>
+                    )}
+
                     {has('qr') && (
                       <ImagePicker label="Gambar QR" hint="Klik atau seret gambar QR" value={s.qr}
                         onFile={im => patch({ qr: im })} onClear={() => patch({ qr: null })} />
@@ -1681,6 +2167,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                         setCustomColor({ fg: auto.fg, sub: auto.sub }, true);
                       }}>Sesuaikan kontras teks otomatis</button>
                       <button type="button" className="btn small" onClick={() => {
+                        hasUserEditedRef.current = true;
                         setSlides(a => a.map(x => ({ ...x, palette: s.palette, custom: { ...s.custom } })));
                         say('Warna diterapkan ke semua halaman');
                       }}>Terapkan warna ini ke semua halaman</button>
@@ -1715,12 +2202,17 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                   </div>
 
                   <div className="pal-actions">
+                    <label className="check" style={{ width: '100%', marginBottom: 4 }}>
+                      <input type="checkbox" checked={s.titleItalic} onChange={e => patch({ titleItalic: e.target.checked })} />
+                      Judul Miring (Bold Italic)
+                    </label>
                     <button type="button" className="btn small" onClick={() => setShowCustomFont(v => !v)}>
                       {showCustomFont ? 'Tutup Font Custom' : '＋ Tambah Font Custom'}
                     </button>
                     <button type="button" className="btn small" onClick={() => {
+                      hasUserEditedRef.current = true;
                       setSlides(a => a.map(x => ({
-                        ...x, pageFont: s.pageFont, titleFont: s.titleFont, bodyFont: s.bodyFont, metaFont: s.metaFont,
+                        ...x, pageFont: s.pageFont, titleFont: s.titleFont, bodyFont: s.bodyFont, metaFont: s.metaFont, titleItalic: s.titleItalic,
                       })));
                       say('Font diterapkan ke semua halaman');
                     }}>Terapkan font halaman ini ke semua halaman</button>
@@ -1744,13 +2236,22 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                 </section>
 
                 <section>
-                  <h2>Logo</h2>
+                  <h2>Logo &amp; Badge Akun</h2>
                   <ImagePicker label="File logo (dipakai semua halaman)" hint="Klik atau seret logo (PNG transparan disarankan)" value={brand.logo}
                     onFile={im => patchBrand({ logo: im })} onClear={() => patchBrand({ logo: null })} />
                   <label className="check">
                     <input type="checkbox" checked={brand.show} onChange={e => patchBrand({ show: e.target.checked })} /> Tampilkan logo
                   </label>
-                  <div className="field-label">Posisi di halaman ini</div>
+                  <label className="check">
+                    <input type="checkbox" checked={s.showHandleBadge} onChange={e => patch({ showHandleBadge: e.target.checked })} /> Tampilkan badge @handle di pojok atas
+                  </label>
+                  {has('handle') && (
+                    <label className="f" style={{ marginBottom: 10 }}>
+                      <span className="field-label">Teks badge @handle</span>
+                      <input type="text" value={s.handle} placeholder="@akunmedia" onChange={e => patch({ handle: e.target.value })} />
+                    </label>
+                  )}
+                  <div className="field-label">Posisi logo di halaman ini</div>
                   <div className="pos">
                     {LOGO_POS.map(p => (
                       <button key={p.id} type="button" className={s.logoPos === p.id ? 'on' : ''} onClick={() => patch({ logoPos: p.id })}>
@@ -1759,8 +2260,11 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                     ))}
                   </div>
                   <p className="muted">Posisi bawah selalu berada tepat di atas judul.</p>
-                  <button type="button" className="btn small" onClick={() => setSlides(a => a.map(x => ({ ...x, logoPos: s.logoPos })))}>
-                    Terapkan posisi ini ke semua halaman</button>
+                  <button type="button" className="btn small" onClick={() => {
+                    hasUserEditedRef.current = true;
+                    setSlides(a => a.map(x => ({ ...x, logoPos: s.logoPos, showHandleBadge: s.showHandleBadge, handle: s.handle })));
+                  }}>
+                    Terapkan logo &amp; badge ke semua halaman</button>
                 </section>
 
                 {tpl.grad && (
@@ -1858,9 +2362,15 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
                         igHandle,
                         slides,
                       });
+                      currentProjectIdRef.current = copy.id;
+                      currentProjectTitleRef.current = copy.title;
+                      lastSavedSigRef.current = buildSnapshotSig(slides, articleText, igHandle, copy.title);
+                      hasUserEditedRef.current = true;
                       setCurrentProjectId(copy.id);
                       setCurrentProjectTitle(copy.title);
                       setSavedProjects(prev => [copy, ...prev.filter(p => p.id !== copy.id)]);
+                      setAutoSaveState('saved');
+                      setLastSavedAt(formatTimeHHMM(new Date(copy.updated_at)));
                       setShowSaveModal(false);
                       say(`Disimpan sebagai proyek baru "${copy.title}"`);
                     } catch (err) {
@@ -1972,7 +2482,7 @@ export default function Editor({ initialStage = 'chatbox' }: { initialStage?: Ap
               </div>
               <ul className="upgrade-list">
                 <li><span>✦</span> Generasi artikel <b>tanpa batas (Unlimited)</b> untuk Mode 1 &amp; Mode 2 AI</li>
-                <li><span>✦</span> Buka seluruh <b>6 Paket Tema</b> &amp; <b>15 Layout Kanvas</b></li>
+                <li><span>✦</span> Buka seluruh <b>{CAROUSEL_BUNDLES.length} Paket Tema</b> &amp; <b>{SINGLE_LAYOUT_ITEMS.length} Layout Kanvas</b></li>
                 <li><span>✦</span> Aktifkan <b>Download Semua (ZIP)</b> sekaligus dalam satu klik</li>
               </ul>
             </div>

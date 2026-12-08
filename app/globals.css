@@ -2063,3 +2063,111 @@ output { color: var(--mut); }
     justify-content: flex-end;
   }
 }
+
+/* ===== Kontrol AI Cutout & Multi-Foto Kolase ===== */
+.cutout-box {
+  margin: 10px 0 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--field);
+  border: 1px solid var(--line);
+}
+.cutout-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.cutout-actions .btn.small {
+  margin: 0;
+}
+.multi-img-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+@media (max-width: 520px) {
+  .multi-img-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ===== Pemilih Cepat 3 Paket Tema (Tab Template Editor) ===== */
+.bundle-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.bundle-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--field);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+}
+.bundle-quick-btn:hover {
+  border-color: var(--acc);
+  transform: translateY(-1px);
+}
+.bundle-quick-btn.on {
+  border-color: var(--acc);
+  background: rgba(24, 119, 223, 0.14);
+}
+.bundle-quick-btn.locked {
+  opacity: 0.78;
+}
+.bundle-quick-btn.locked:hover {
+  opacity: 1;
+  border-color: #f59e0b;
+}
+.bundle-quick-btn .tpl-pro-tag {
+  position: static;
+  margin-left: 2px;
+}
+
+/* ===== Indikator Status Auto-Save ===== */
+.autosave-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: default;
+}
+.autosave-pill.is-saved {
+  border-color: rgba(16, 185, 129, 0.42);
+  background: rgba(16, 185, 129, 0.12);
+  color: #6ee7b7;
+}
+.autosave-pill.is-saving,
+.autosave-pill.is-pending {
+  border-color: rgba(24, 119, 223, 0.45);
+  background: rgba(24, 119, 223, 0.14);
+  color: #93c5fd;
+}
+.autosave-pill.is-local {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fde68a;
+  cursor: pointer;
+}
+.autosave-pill.is-error {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+  cursor: pointer;
+}

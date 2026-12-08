@@ -1,6 +1,6 @@
 'use client';
 import { useMemo, useState } from 'react';
-import { Brand, PAGE_TYPE_BADGE, PageType, Slide } from '@/lib/types';
+import { Brand, PAGE_TYPE_BADGE, PageType, Slide, TEMPLATES } from '@/lib/types';
 import {
   ActiveTemplatePreset,
   CAROUSEL_BUNDLES,
@@ -98,9 +98,9 @@ export default function TemplateView({
             {([
               ['all', 'Semua'],
               ['bundle', `Paket Tema (${CAROUSEL_BUNDLES.length})`],
-              ['cover', 'Cover (5)'],
-              ['isi', 'Halaman Isi (6)'],
-              ['penutup', 'Penutup (4)'],
+              ['cover', `Cover (${TEMPLATES.cover.length})`],
+              ['isi', `Halaman Isi (${TEMPLATES.isi.length})`],
+              ['penutup', `Penutup (${TEMPLATES.penutup.length})`],
             ] as const).map(([id, label]) => (
               <button
                 key={id}
@@ -212,7 +212,7 @@ export default function TemplateView({
         </section>
       )}
 
-      {/* Seksi 2: 15 Layout Kanvas per Slide */}
+      {/* Seksi 2: Layout Kanvas per Slide */}
       {filteredSingles.length > 0 && (
         <section className="catalog-sec">
           <div className="catalog-head">
@@ -403,7 +403,7 @@ export default function TemplateView({
                           }}
                         >
                           <b>👑 Upgrade ke Pro Unlimited</b>
-                          <small>Buka semua 6 Paket Tema, 15 Layout, &amp; Generasi Tanpa Batas</small>
+                          <small>Buka semua {CAROUSEL_BUNDLES.length} Paket Tema, {SINGLE_LAYOUT_ITEMS.length} Layout, &amp; Generasi Tanpa Batas</small>
                         </button>
                       </div>
                     );

@@ -84,7 +84,12 @@ const CAPACITY: Record<string, number> = {
   teks: 400,
   'dua-kolom': 520,
   'foto-atas': 250,
+  'santai-foto': 260,
   'foto-bawah': 195,
+  'foto-bawah-fade': 240,
+  'berita-penuh': 360,
+  'redaksi-asimetris': 300,
+  'arena-isi': 300,
   panel: 260,
 };
 
@@ -167,9 +172,11 @@ export function ensureSlideFitsTemplate(slide: {
       body = `${(end > 500 ? cut.slice(0, end + 1) : cut).trimEnd()}`;
     }
   } else if (body.length > 340) {
-    if (template !== 'dua-kolom') template = 'teks';
+    if (template !== 'dua-kolom' && template !== 'berita-penuh') template = 'teks';
   } else if (body.length > 270) {
-    if (template === 'foto-atas' || template === 'foto-bawah') template = 'panel';
+    if (template === 'foto-atas' || template === 'foto-bawah' || template === 'foto-bawah-fade') {
+      template = 'berita-penuh';
+    }
   } else if (body.length > 200) {
     if (template === 'foto-bawah') template = 'foto-atas';
   }
@@ -491,11 +498,14 @@ export function planToSlides(plan: GeneratedCarouselPlan, baseSlide?: Slide): Sl
         metaFont: defFont,
       };
 
+  const sharedHandle = plan.penutup.handle || '@akunmedia';
+
   const cover = newSlide('cover', {
     ...styleBase,
     template: validTpl('cover', plan.cover.template),
     kicker: plan.cover.kicker || 'BERITA UTAMA',
     title: plan.cover.title || DEFAULT_SLIDE_TEXT.cover.title,
+    handle: sharedHandle,
     credits: plan.cover.credits ? plan.cover.credits.slice(0, 4) : [],
   });
 
@@ -505,6 +515,7 @@ export function planToSlides(plan: GeneratedCarouselPlan, baseSlide?: Slide): Sl
       template: validTpl('isi', sl.template),
       title: sl.title ?? '',
       body: sl.body ?? '',
+      handle: sharedHandle,
     }),
   );
 
@@ -513,7 +524,7 @@ export function planToSlides(plan: GeneratedCarouselPlan, baseSlide?: Slide): Sl
     template: validTpl('penutup', plan.penutup.template),
     title: plan.penutup.title || DEFAULT_SLIDE_TEXT.penutup.title,
     body: plan.penutup.body || DEFAULT_SLIDE_TEXT.penutup.body,
-    handle: plan.penutup.handle || '@akunmedia',
+    handle: sharedHandle,
   });
 
   return [cover, ...bodySlides, penutup];

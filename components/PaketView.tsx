@@ -1,23 +1,30 @@
 'use client';
 import { useState } from 'react';
 import type { UserProfile } from '@/lib/db';
-import { FREE_MAX_GENERATIONS, isProUser } from '@/lib/planLimits';
+import { FREE_BUNDLE_IDS, FREE_MAX_GENERATIONS, FREE_TEMPLATES, isProUser } from '@/lib/planLimits';
+import { CAROUSEL_BUNDLES, SINGLE_LAYOUT_ITEMS } from '@/lib/templateCatalog';
+
+const TOTAL_BUNDLES = CAROUSEL_BUNDLES.length;
+const TOTAL_LAYOUTS = SINGLE_LAYOUT_ITEMS.length;
+const FREE_BUNDLES_COUNT = FREE_BUNDLE_IDS.size;
+const FREE_LAYOUTS_COUNT = FREE_TEMPLATES.cover.length + FREE_TEMPLATES.isi.length + FREE_TEMPLATES.penutup.length;
 
 const COMPARISON_ROWS: { feature: string; free: string; pro: string }[] = [
   { feature: 'Kuota Generasi Carousel (Mode 1 & Mode 2 Gemini AI)', free: `Maks. ${FREE_MAX_GENERATIONS} generasi / akun`, pro: 'Unlimited (Tanpa Batas)' },
-  { feature: 'Paket Tema Carousel Utuh (Cover – Penutup)', free: '2 Paket Tema dasar', pro: 'Semua 6 Paket Tema' },
-  { feature: 'Pilihan Tata Letak Kanvas 4:5 (1080×1350)', free: '6 layout dasar (2 per jenis)', pro: 'Semua 15 layout lengkap' },
+  { feature: 'Paket Tema Carousel Utuh (Cover – Penutup)', free: `${FREE_BUNDLES_COUNT} Paket Tema dasar`, pro: `Semua ${TOTAL_BUNDLES} Paket Tema` },
+  { feature: 'Pilihan Tata Letak Kanvas 4:5 (1080×1350)', free: `${FREE_LAYOUTS_COUNT} layout dasar`, pro: `Semua ${TOTAL_LAYOUTS} layout lengkap` },
+  { feature: 'AI Cutout (Hapus Background Foto di Browser)', free: '✓ Termasuk', pro: '✓ Termasuk' },
   { feature: 'Ekstraksi Kredit Redaksi Otomatis (Penulis/Editor/Layouter)', free: '✓ Termasuk', pro: '✓ Termasuk' },
   { feature: 'Palet Warna, Font Kustom, & Logo Brand', free: '✓ Termasuk', pro: '✓ Termasuk + Prioritas Server' },
   { feature: 'Format Ekspor Gambar', free: 'JPG/PNG per slide (Halaman Ini)', pro: '✓ Download Semua Sekaligus (ZIP)' },
-  { feature: 'Simpan Proyek ke Cloud Supabase', free: '✓ Termasuk', pro: '✓ Termasuk' },
+  { feature: 'Auto-Save Otomatis & Simpan Proyek ke Cloud Supabase', free: '✓ Unlimited (Tanpa Batas)', pro: '✓ Unlimited (Tanpa Batas)' },
   { feature: 'Log Telemetri & Progress Streaming AI Real-Time', free: '✓ Termasuk', pro: '✓ Penuh + Riwayat Token' },
 ];
 
 const FAQS: { q: string; a: string }[] = [
   {
     q: 'Apa perbedaan utama paket Gratis dan Pro Unlimited?',
-    a: `Akun Gratis mendapat kuota ${FREE_MAX_GENERATIONS} kali generasi carousel, 2 Paket Tema + 6 layout dasar, dan ekspor per halaman. Paket Pro Unlimited membuka generasi tanpa batas, seluruh 6 Paket Tema + 15 layout kanvas, serta unduh serentak format ZIP.`,
+    a: `Akun Gratis mendapat kuota ${FREE_MAX_GENERATIONS} kali generasi carousel, ${FREE_BUNDLES_COUNT} Paket Tema + ${FREE_LAYOUTS_COUNT} layout dasar, dan ekspor per halaman. Paket Pro Unlimited membuka generasi tanpa batas, seluruh ${TOTAL_BUNDLES} Paket Tema + ${TOTAL_LAYOUTS} layout kanvas, serta unduh serentak format ZIP.`,
   },
   {
     q: 'Apakah ukuran gambar yang dihasilkan sudah sesuai standar Instagram terbaru?',
@@ -98,9 +105,9 @@ export default function PaketView({
 
           <ul className="pcard-list">
             <li><span>✓</span> <b>Maksimal {FREE_MAX_GENERATIONS} generasi</b> carousel per akun</li>
-            <li><span>✓</span> Akses <b>2 Paket Tema</b> &amp; <b>6 layout dasar</b> (Cover, Isi, Penutup)</li>
+            <li><span>✓</span> Akses <b>{FREE_BUNDLES_COUNT} Paket Tema</b> &amp; <b>{FREE_LAYOUTS_COUNT} layout dasar</b> (Cover, Isi, Penutup)</li>
             <li><span>✓</span> Deteksi otomatis baris Penulis, Editor, &amp; Layouter</li>
-            <li><span>✓</span> Simpan proyek ke cloud Supabase</li>
+            <li><span>✓</span> <b>Auto-Save &amp; Simpan proyek Unlimited</b> ke cloud Supabase</li>
             <li><span>✓</span> Unduh slide satu per satu (JPG / PNG 1080×1350)</li>
           </ul>
 
@@ -129,10 +136,10 @@ export default function PaketView({
 
           <ul className="pcard-list">
             <li><span>✦</span> <b>Generasi Tanpa Batas (Unlimited)</b> untuk Mode 1 &amp; Mode 2 AI</li>
-            <li><span>✦</span> Akses penuh <b>Semua 6 Paket Tema</b> &amp; <b>15 Layout Kanvas</b></li>
+            <li><span>✦</span> Akses penuh <b>Semua {TOTAL_BUNDLES} Paket Tema</b> &amp; <b>{TOTAL_LAYOUTS} Layout Kanvas</b></li>
             <li><span>✦</span> Unduh seluruh slide sekaligus dalam bundel <b>ZIP</b></li>
             <li><span>✦</span> Kustomisasi palet warna, font kustom, &amp; logo brand penuh</li>
-            <li><span>✦</span> Simpan proyek tanpa batas &amp; riwayat log sistem AI lengkap</li>
+            <li><span>✦</span> Auto-Save &amp; Simpan proyek Unlimited + riwayat log sistem AI</li>
           </ul>
 
           <button
